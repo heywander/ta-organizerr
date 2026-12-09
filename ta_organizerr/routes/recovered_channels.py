@@ -55,6 +55,12 @@ def api_recovered_channel_create():
     return jsonify({"case": case}), 201
 
 
+@bp.get("/source-channels")
+@requires_auth
+def api_recovered_source_channels():
+    return jsonify({"channels": recovered_channels.list_source_channels()})
+
+
 @bp.post("/attach-plan")
 @requires_auth
 def api_recovered_channel_attach_plan():
@@ -123,6 +129,15 @@ def api_recovered_channel_items(case_id: str):
 @requires_auth
 def api_recovered_channel_item(case_id: str, item_id: str):
     item = recovered_channels.update_item(
+        case_id, item_id, _body(), actor=_actor()
+    )
+    return jsonify({"item": item})
+
+
+@bp.patch("/<case_id>/items/<item_id>/metadata")
+@requires_auth
+def api_recovered_channel_item_metadata(case_id: str, item_id: str):
+    item = recovered_channels.update_item_metadata(
         case_id, item_id, _body(), actor=_actor()
     )
     return jsonify({"item": item})

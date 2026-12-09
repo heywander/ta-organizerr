@@ -49,6 +49,7 @@ CREATE TABLE IF NOT EXISTS channel_identities (
     display_name TEXT,
     provenance TEXT NOT NULL DEFAULT 'source',
     storage_component TEXT,
+    storage_name TEXT,
     designation TEXT NOT NULL DEFAULT 'none',
     designation_confirmed_at TIMESTAMP,
     designation_confirmed_by TEXT,
@@ -60,6 +61,20 @@ CREATE TABLE IF NOT EXISTS channel_identities (
     created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
     updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
 );
+CREATE TABLE IF NOT EXISTS channel_name_history (
+    channel_id TEXT NOT NULL,
+    name TEXT NOT NULL,
+    first_seen_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+    last_seen_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+    PRIMARY KEY (channel_id, name)
+);
+CREATE TABLE IF NOT EXISTS hidden_channel_ids (
+    channel_id TEXT PRIMARY KEY,
+    channel_name TEXT NOT NULL,
+    bound_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+);
+CREATE INDEX IF NOT EXISTS idx_hidden_channel_ids_name
+    ON hidden_channel_ids(channel_name);
 CREATE TABLE IF NOT EXISTS video_availability (
     channel_id TEXT NOT NULL,
     video_id TEXT NOT NULL,
@@ -319,6 +334,7 @@ _MIGRATIONS = [
     "ALTER TABLE recovered_media_repairs ADD COLUMN action_actor TEXT",
     "ALTER TABLE videos ADD COLUMN video_codec TEXT",
     "ALTER TABLE videos ADD COLUMN audio_codec TEXT",
+    "ALTER TABLE channel_identities ADD COLUMN storage_name TEXT",
 ]
 
 

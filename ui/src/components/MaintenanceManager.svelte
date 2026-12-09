@@ -1,4 +1,5 @@
 <script lang="ts">
+    import ChannelNames from "./ChannelNames.svelte";
     import LogViewer from "./LogViewer.svelte";
 
     type TaskName = "symlinks" | "cleanup" | "scan";
@@ -131,6 +132,8 @@
             </div>
         </div>
     </section>
+
+    <ChannelNames />
 
     <LogViewer endpoint="/api/logs" title="Activity log" />
 </div>

@@ -13,6 +13,9 @@ management, and optional FFmpeg transcoding.
 - Organizes videos by channel, publish date, and title.
 - Creates symlinks in `/app/target` while leaving source downloads in place.
 - Keeps hidden channels in `/app/hidden`.
+- Gives every channel ID its own folder: two channels with the same name are
+  never merged, and an upstream rename does not silently move a folder or
+  un-hide a hidden channel.
 - Separates livestreams under a `#streams` folder.
 - Fetches metadata from the TubeArchivist API.
 - Records evidence-first public availability checks for exact channel and
@@ -82,6 +85,11 @@ ALLOWED_IPS=127.0.0.1,192.168.1.0/24,10.0.0.0/8,172.16.0.0/12
 # Number of reverse proxies in front of the app (0 = none). Needed for
 # ALLOWED_IPS to see real client addresses behind Nginx/Traefik/Caddy.
 TRUSTED_PROXY_COUNT=0
+
+# What a scan does when a known channel ID changes its name upstream.
+# pin (default) keeps the existing folder until you apply the new name under
+# Maintenance → Channel names; follow re-links under the new name automatically.
+CHANNEL_RENAME_POLICY=pin
 
 PUID=99
 PGID=100
@@ -238,6 +246,24 @@ migration.
   the shared writer lock prevents cross-process tree mutations but does not
   make a multi-worker deployment supported.
 - The dashboard can trigger an immediate scan.
+- Channel folders are keyed by the exact `UC...` channel ID, not by name. The
+  first scan records each channel's folder. When a second channel uses a name
+  that is already taken, the channel already in the library keeps `Name/` and
+  the other is stored as `Name [UC...]/`. Existing libraries where two such
+  channels were merged into one folder are split on the next scan: the channel
+  with more linked videos keeps the plain name, and the other channel's links
+  are re-created in its own folder before the old ones are removed.
+- When TubeArchivist reports a new name for a known channel ID, the folder
+  stays where it is and **Maintenance → Channel names** lists the channel as
+  renamed upstream, together with its earlier names. **Use new name** moves it:
+  the next scan re-links the videos under the new folder and retires the old
+  links. A new name that already belongs to another channel becomes
+  `Name [UC...]/`. Set `CHANNEL_RENAME_POLICY=follow` to do this automatically.
+  Terminated and recovered channels always keep their designated folder.
+- Hiding a channel binds the hidden name to the channel IDs that carry it at
+  that moment. A hidden channel therefore stays hidden after a rename, and a
+  different channel that later takes the same name is not hidden unless the
+  name is added again.
 - Duplicate scans are skipped while one is already running.
 - Maintenance can remove empty folders and zero-byte invalid `video.*` files.
 - Orphan checks scan both target and hidden folders recursively.
@@ -295,6 +321,30 @@ migration.
   browser's container and codec support. **Listen only** provides a compatibility
   fallback by converting the first audio track to a non-seekable MP3 stream with
   FFmpeg; one compatibility stream can run at a time.
+- **Recovery → Rebuild channels** lists the raw `UC...` channel folders directly
+  from the configured source downloads. It works without TubeArchivist metadata
+  or a working TubeArchivist API, including after metadata loss. Choose a channel
+  folder, enter a name, inspect its videos, and review the final publication plan.
+  The server creates `<name> [Recovered]/` with direct links named by their exact
+  video IDs and original suffixes; original downloads remain in place. Files with
+  existing library ownership are excluded, and saved investigations can be resumed.
+  The channel naming step links to the exact channel on YouTube and to its Wayback
+  capture history. Each video review also links to that video's archived watch
+  page. When captures exist they may help identify lost names or titles; copy a
+  channel name into the form to use it. These are optional browser lookups.
+- A recovered video can be given a title, an optional publication date, and the
+  URL the name came from under **Name this video**, before or after it is
+  published. The link is then named `[<date> - ]<title> [<video ID>]<suffix>`
+  instead of the bare ID; the exact ID always stays in the name, and clearing
+  the title returns the link to `<video ID><suffix>`. Renaming a published link
+  creates the new name, switches the database to it, and then removes the old
+  name, so nothing ever points at a missing link. Legacy links adopted from an
+  existing nested folder keep their path and only record the title.
+- A recovered channel can be renamed after publication from **Rename this
+  channel** on its published-links page. The folder is renamed in place inside
+  its current root, with every link and any other file it contains, and all
+  database paths follow in one transaction. A crash between the two steps is
+  completed on the next start. Neither rename touches the source downloads.
 - From **Recovery → Unindexed**, choose one exact raw `UC...` channel ID and
   open **Investigate channel** to create or resume a durable review. **Inspect
   all videos** applies the same strict Media Salvage diagnosis to each real,

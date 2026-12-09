@@ -1,5 +1,7 @@
 <script lang="ts">
     import { createEventDispatcher, onDestroy, onMount, tick } from "svelte";
+    import RecoveredChannelRename from "./RecoveredChannelRename.svelte";
+    import RecoveredVideoDetails from "./RecoveredVideoDetails.svelte";
     import {
         basename,
         investigationIsActive,
@@ -22,6 +24,7 @@
 
     export let sourceChannelId: string;
     export let sourceItems: Array<Record<string, unknown>> = [];
+    export let backLabel = "Back to Unindexed";
 
     const dispatch = createEventDispatcher<{
         exit: { changed: boolean };
@@ -615,6 +618,34 @@
 
     function replaceItem(next: RecoveredChannelItem) {
         items = items.map((item) => (item.id === next.id ? next : item));
+    }
+
+    function handleVideoDetailsSaved(
+        event: CustomEvent<{ item: Record<string, unknown> }>,
+    ) {
+        replaceItem(
+            normalizeRecoveredChannelItem(event.detail.item, sourceChannelId),
+        );
+        // A title changes the planned link name, so a reviewed plan is stale.
+        plan = null;
+        changed = true;
+    }
+
+    async function handleChannelRenamed() {
+        if (!investigation?.id) return;
+        plan = null;
+        changed = true;
+        error = null;
+        // Reloading re-derives the step from the case; stay on the page the
+        // administrator renamed from.
+        const stepBeforeRename = step;
+        try {
+            await loadCase(investigation.id, true);
+            step = stepBeforeRename;
+            notice = "Channel renamed.";
+        } catch (value) {
+            error = `The channel was renamed, but it could not be reloaded: ${messageFrom(value)}`;
+        }
     }
 
     function applyDecisionItem(
@@ -1606,7 +1637,7 @@
     <header class="workflow-header">
         <button bind:this={backButton} class="back-button" type="button" on:click={leaveWorkflow}>
             <i class="bi bi-arrow-left" aria-hidden="true"></i>
-            Back to Unindexed
+            {backLabel}
         </button>
         <div class="workflow-heading">
             <span>Recovered channel investigation</span>
@@ -1679,7 +1710,16 @@
                     <div class="source-identity">
                         <span>Raw source channel ID</span>
                         <code>{sourceChannelId}</code>
-                        <small>{sourceItems.length} unindexed source {sourceItems.length === 1 ? "video" : "videos"} in the current scan</small>
+                        <small>{sourceItems.length > 0 ? `${sourceItems.length} unindexed source ${sourceItems.length === 1 ? "video" : "videos"} in the current scan` : "Videos will be discovered directly from this channel's download folder."}</small>
+                    </div>
+
+                    <div class="archive-lookup">
+                        <strong>Find the channel name</strong>
+                        <div class="archive-links">
+                            <a href={`https://www.youtube.com/channel/${encodeURIComponent(sourceChannelId)}`} target="_blank" rel="noopener noreferrer">Open YouTube channel ↗</a>
+                            <a href={`https://web.archive.org/web/*/https://www.youtube.com/channel/${encodeURIComponent(sourceChannelId)}`} target="_blank" rel="noopener noreferrer">Find channel in Wayback ↗</a>
+                        </div>
+                        <p>Open a saved page from before the metadata was lost and copy the channel name below, or enter a name you choose. Archive coverage varies; every video link keeps its original ID in its name.</p>
                     </div>
 
                     <label for="recovered-channel-name">Recovered channel name</label>
@@ -1692,7 +1732,7 @@
                         placeholder="The Oversphere"
                         disabled={actionBusy}
                     />
-                    <p class="field-help">Enter only the human-readable name. The recovered suffix is added by the server.</p>
+                    <p class="field-help">Enter only the human-readable name. The server adds [Recovered]. Videos are linked by their original IDs, such as 8jaoFHJ0SQE.mp4, unless you give them a title during review. Both the channel and its videos can be renamed later.</p>
 
                     <div class="target-preview">
                         <span>Target folder preview</span>
@@ -1955,6 +1995,10 @@
                                         <h5 id={`recovered-item-${item.id}`}>{item.filename || item.video_id}</h5>
                                         <code>{item.video_id}</code>
                                     </div>
+                                    <a class="video-archive-link" href={`https://web.archive.org/web/*/https://www.youtube.com/watch?v=${encodeURIComponent(item.video_id)}`} target="_blank" rel="noopener noreferrer">Look for the video title in Wayback ↗</a>
+                                    {#if investigation?.id}
+                                        <RecoveredVideoDetails caseId={investigation.id} {item} disabled={actionBusy || Boolean(activeJob && !terminalJobStatuses.has(jobStatus(activeJob)))} on:saved={handleVideoDetailsSaved} />
+                                    {/if}
                                     <dl class="media-facts">
                                         <div><dt>Size</dt><dd>{formatBytes(item.size_bytes)}</dd></div>
                                         <div><dt>Reported</dt><dd>{formatDuration(item.duration_seconds)}</dd></div>
@@ -2205,6 +2249,10 @@
                                         <h5 id={`recovered-item-${item.id}`}>{item.filename || item.video_id}</h5>
                                         <code>{item.video_id}</code>
                                     </div>
+                                    <a class="video-archive-link" href={`https://web.archive.org/web/*/https://www.youtube.com/watch?v=${encodeURIComponent(item.video_id)}`} target="_blank" rel="noopener noreferrer">Look for the video title in Wayback ↗</a>
+                                    {#if investigation?.id}
+                                        <RecoveredVideoDetails caseId={investigation.id} {item} disabled={actionBusy || Boolean(activeJob && !terminalJobStatuses.has(jobStatus(activeJob)))} on:saved={handleVideoDetailsSaved} />
+                                    {/if}
                                     <dl class="media-facts">
                                         <div><dt>Size</dt><dd>{formatBytes(item.size_bytes)}</dd></div>
                                         <div><dt>Reported</dt><dd>{formatDuration(item.duration_seconds)}</dd></div>
@@ -2427,6 +2475,19 @@
                     </p>
                 {/if}
 
+                {#if investigation?.id}
+                    <div class="channel-rename-slot">
+                        <RecoveredChannelRename
+                            caseId={investigation.id}
+                            currentName={investigation.channel_name}
+                            folderName={investigation.target_folder_name}
+                            hasPublishedLinks={publishedCount > 0}
+                            disabled={actionBusy || Boolean(activeJob && !terminalJobStatuses.has(jobStatus(activeJob)))}
+                            on:renamed={handleChannelRenamed}
+                        />
+                    </div>
+                {/if}
+
                 <section class="published-health" aria-labelledby="published-health-heading">
                     <header>
                         <div>
@@ -2449,6 +2510,9 @@
                                     <span data-status={item.link_status}>{linkStatusLabel(item)}</span>
                                 </div>
                                 <p>{linkStatusExplanation(item)}</p>
+                                {#if investigation?.id && item.link_status === "healthy"}
+                                    <RecoveredVideoDetails caseId={investigation.id} {item} disabled={actionBusy || Boolean(activeJob && !terminalJobStatuses.has(jobStatus(activeJob)))} on:saved={handleVideoDetailsSaved} />
+                                {/if}
                                 <div class="published-link-path"><span>Source</span><code>{item.path}</code></div>
                                 <div class="published-link-path"><span>Managed path</span><code>{publishedPath(item)}</code></div>
                                 {#if item.link_target}
@@ -2501,6 +2565,14 @@
 </section>
 
 <style>
+    .archive-lookup { display: grid; gap: 8px; padding: 12px; border: 1px solid var(--rule, var(--line)); font-size: 12px; }
+    .archive-lookup p { margin: 0; color: var(--muted, var(--text-muted)); line-height: 1.5; }
+    .archive-links { display: flex; flex-wrap: wrap; gap: 12px; }
+    .archive-links a, .video-archive-link { color: var(--accent); overflow-wrap: anywhere; }
+    .archive-links a:focus-visible, .video-archive-link:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
+    .video-archive-link { display: inline-block; margin-bottom: 8px; font-size: 11px; }
+    .channel-rename-slot { width: min(920px, calc(100% - 20px)); margin: 2px auto 8px; }
+
     .channel-workflow {
         display: flex;
         height: 100%;

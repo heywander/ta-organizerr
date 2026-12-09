@@ -82,6 +82,21 @@ TRUSTED_PROXY_COUNT = _nonnegative_int("TRUSTED_PROXY_COUNT", 0)
 
 DB_PATH = DATA_DIR / "videos.db"
 
+
+def _channel_rename_policy() -> str:
+    raw_value = os.getenv("CHANNEL_RENAME_POLICY", "pin").strip().lower() or "pin"
+    if raw_value not in {"pin", "follow"}:
+        raise ValueError(
+            f"CHANNEL_RENAME_POLICY must be pin or follow, got {raw_value!r}"
+        )
+    return raw_value
+
+
+# What a scan does when TubeArchivist reports a new name for a known channel
+# ID. ``pin`` keeps the existing folder until an administrator applies the new
+# name; ``follow`` re-links the channel under the new name automatically.
+CHANNEL_RENAME_POLICY = _channel_rename_policy()
+
 FLASK_SECRET_KEY_ENV = os.getenv("FLASK_SECRET_KEY")
 SESSION_COOKIE_SECURE = os.getenv("SESSION_COOKIE_SECURE", "false").lower() == "true"
 SESSION_LIFETIME_SECONDS = _positive_int("SESSION_LIFETIME_SECONDS", 8 * 3600)

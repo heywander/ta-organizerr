@@ -158,6 +158,13 @@ class DestinationCollisionTests(unittest.TestCase):
                     "get_db",
                     side_effect=[nullcontext(first_connection), failing_db()],
                 ),
+                # This metadata has no channel IDs, so there is no identity
+                # to plan; the scan's own database doubles stay in sequence.
+                patch.object(
+                    symlinks.channel_layout,
+                    "plan_channel_layout",
+                    return_value=symlinks.channel_layout.ChannelLayout(),
+                ),
             ):
                 result = symlinks._process_videos_unlocked()
 

@@ -119,6 +119,14 @@ def create_app(initialize_db: bool = True) -> Flask:
         from .availability_designation import recover_pending_designations
 
         recover_pending_designations()
+        # A recovered-channel folder rename brackets its directory move with a
+        # durable intent row. Finish or drop one left behind by a crash.
+        from . import recovered_channels
+
+        try:
+            recovered_channels.recover_pending_case_rename()
+        except recovered_channels.RecoveredChannelError as exc:
+            log(f"⚠️ Interrupted recovered-channel rename needs attention: {exc}")
         # Correct derived availability-v1 states only after any crash-left
         # folder transaction has resolved. A repair revision must never make a
         # pending designation journal appear mixed during recovery.

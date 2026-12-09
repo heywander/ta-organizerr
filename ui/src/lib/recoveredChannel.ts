@@ -45,6 +45,11 @@ export type RecoveredChannelItem = {
     warnings: string[];
     error?: string;
     sha256?: string;
+    link_name?: string;
+    manual_title?: string;
+    manual_published?: string;
+    metadata_source_url?: string;
+    metadata_notes?: string;
     [key: string]: unknown;
 };
 
@@ -324,6 +329,11 @@ export function normalizeRecoveredChannelItem(
         warnings: Array.from(new Set(warnings)),
         error: text(raw.error || diagnosis.error) || undefined,
         sha256: text(raw.sha256 || diagnosis.input_sha256 || source.sha256) || undefined,
+        link_name: text(raw.link_name) || undefined,
+        manual_title: text(raw.manual_title) || undefined,
+        manual_published: text(raw.manual_published) || undefined,
+        metadata_source_url: text(raw.metadata_source_url) || undefined,
+        metadata_notes: text(raw.metadata_notes) || undefined,
     };
 }
 

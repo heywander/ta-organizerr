@@ -1,6 +1,7 @@
 <script lang="ts">
     import { createEventDispatcher, onMount, onDestroy, tick } from "svelte";
     import RecoveredChannelWorkflow from "./RecoveredChannelWorkflow.svelte";
+    import SourceChannelPicker from "./SourceChannelPicker.svelte";
     import {
         normalizeRecoveredChannelInvestigation,
         type RecoveredChannelInvestigation,
@@ -9,6 +10,7 @@
 
     type RecoveryTab =
         | "unindexed"
+        | "rebuild"
         | "rescue"
         | "redundant"
         | "lost"
@@ -16,6 +18,7 @@
 
     const recoveryTabs: RecoveryTab[] = [
         "unindexed",
+        "rebuild",
         "rescue",
         "redundant",
         "lost",
@@ -778,11 +781,15 @@
             (visibleItems.length === 0 && !savedCase)
         )
             return;
+        beginRecoveredChannelWorkflow(selectedUnindexedChannel);
+    }
+
+    function beginRecoveredChannelWorkflow(channelId: string) {
         destructMode = false;
         selectedPaths = new Set();
         recoveredChannelWorkflowDirty = false;
         recoveredInventoryRefreshRequested = false;
-        recoveredChannelWorkflowId = selectedUnindexedChannel;
+        recoveredChannelWorkflowId = channelId;
     }
 
     function handleRecoveredChannelExit(
@@ -792,10 +799,12 @@
         recoveredChannelWorkflowDirty = false;
         selectedPaths = new Set();
         void fetchSavedRecoveredCases();
-        if (event.detail.changed && !recoveredInventoryRefreshRequested)
+        if (activeTab !== "rebuild" && event.detail.changed && !recoveredInventoryRefreshRequested)
             void startScan();
         void tick().then(() => {
-            if (investigateChannelButton && !investigateChannelButton.disabled)
+            if (activeTab === "rebuild")
+                document.getElementById("rebuild-source-channel")?.focus();
+            else if (investigateChannelButton && !investigateChannelButton.disabled)
                 investigateChannelButton.focus();
             else unindexedChannelSelect?.focus();
         });
@@ -804,7 +813,7 @@
     function handleRecoveredChannelOrganized() {
         recoveredInventoryRefreshRequested = true;
         void fetchSavedRecoveredCases();
-        void startScan();
+        if (activeTab !== "rebuild") void startScan();
     }
 
     function handleRecoveredChannelDirty(
@@ -979,6 +988,7 @@
         {/if}
 
         {#if !recoveredChannelWorkflowId}
+        {#if activeTab !== "rebuild"}
         <div class="recovery-toolbar">
             <div class="toolbar-actions">
                 <button
@@ -1023,6 +1033,7 @@
                 </div>
             </div>
         </div>
+        {/if}
 
         <div class="recovery-tabs" role="tablist" aria-label="Recovery views">
             {#each recoveryTabs as tab}
@@ -1036,8 +1047,8 @@
                     on:click={() => selectRecoveryTab(tab)}
                     on:keydown={(event) => handleTabKeydown(event, tab)}
                 >
-                    {tab}
-                    {#if tab !== 'channels'}
+                    {tab === "rebuild" ? "Rebuild channels" : tab}
+                    {#if tab !== 'channels' && tab !== 'rebuild'}
                         <span class="tab-count">{results[tab]?.length || 0}</span>
                     {/if}
                 </button>
@@ -1057,11 +1068,14 @@
                 <RecoveredChannelWorkflow
                     sourceChannelId={recoveredChannelWorkflowId}
                     sourceItems={visibleItems}
+                    backLabel={activeTab === "rebuild" ? "Back to channel folders" : "Back to Unindexed"}
                     on:exit={handleRecoveredChannelExit}
                     on:organized={handleRecoveredChannelOrganized}
                     on:dirtychange={handleRecoveredChannelDirty}
                     on:preview={handleRecoveredChannelPreview}
                 />
+            {:else if activeTab === "rebuild"}
+                <SourceChannelPicker on:select={(event) => beginRecoveredChannelWorkflow(event.detail.channelId)} />
             {:else if activeTab === "channels"}
                 <div class="channel-view">
                     <div class="channel-selector">

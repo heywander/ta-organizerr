@@ -189,6 +189,136 @@ def _validated_target_name(value: object) -> tuple[str, str]:
     return name, component
 
 
+_MAX_TITLE_LENGTH = 200
+_MAX_NOTES_LENGTH = 2000
+_MAX_URL_LENGTH = 2000
+_MAX_LINK_LABEL_BYTES = 180
+_PUBLISHED_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
+_TITLE_UNSAFE_RE = re.compile(r'[\\/:*?"<>|]')
+_ITEM_METADATA_FIELDS = (
+    "manual_title",
+    "manual_published",
+    "metadata_source_url",
+    "metadata_notes",
+)
+
+
+def _has_control_characters(value: str) -> bool:
+    return any(ord(character) < 32 or ord(character) == 127 for character in value)
+
+
+def _validated_manual_title(value: object) -> str | None:
+    if value is None:
+        return None
+    if not isinstance(value, str):
+        raise RecoveredChannelError("manual_title must be a string or null")
+    title = " ".join(unicodedata.normalize("NFC", value).split())
+    if not title:
+        return None
+    if len(title) > _MAX_TITLE_LENGTH or _has_control_characters(title):
+        raise RecoveredChannelError(
+            f"manual_title must be 1 to {_MAX_TITLE_LENGTH} printable characters"
+        )
+    if not _title_component(title):
+        raise RecoveredChannelError(
+            "manual_title needs at least one character that can be used in a filename"
+        )
+    return title
+
+
+def _validated_manual_published(value: object) -> str | None:
+    if value is None or value == "":
+        return None
+    if not isinstance(value, str) or _PUBLISHED_RE.fullmatch(value.strip()) is None:
+        raise RecoveredChannelError("manual_published must be a YYYY-MM-DD date or null")
+    text = value.strip()
+    try:
+        datetime.strptime(text, "%Y-%m-%d")
+    except ValueError:
+        raise RecoveredChannelError(
+            "manual_published must be a real calendar date"
+        ) from None
+    return text
+
+
+def _validated_metadata_url(value: object) -> str | None:
+    if value is None:
+        return None
+    if not isinstance(value, str):
+        raise RecoveredChannelError("metadata_source_url must be a string or null")
+    url = value.strip()
+    if not url:
+        return None
+    if (
+        len(url) > _MAX_URL_LENGTH
+        or _has_control_characters(url)
+        or " " in url
+        or not url.lower().startswith(("https://", "http://"))
+    ):
+        raise RecoveredChannelError(
+            "metadata_source_url must be an http(s) URL without spaces"
+        )
+    return url
+
+
+def _validated_metadata_notes(value: object) -> str | None:
+    if value is None:
+        return None
+    if not isinstance(value, str):
+        raise RecoveredChannelError("metadata_notes must be a string or null")
+    notes = unicodedata.normalize("NFC", value).strip()
+    if not notes:
+        return None
+    if len(notes) > _MAX_NOTES_LENGTH or any(
+        _has_control_characters(line) for line in notes.splitlines()
+    ):
+        raise RecoveredChannelError(
+            f"metadata_notes must be at most {_MAX_NOTES_LENGTH} printable characters"
+        )
+    return notes
+
+
+def _title_component(title: str) -> str:
+    """Render a manual title as one filename-safe fragment.
+
+    Unicode is kept: a recovered title has no legacy ASCII layout to stay
+    compatible with, and the exact video ID appended by the caller keeps the
+    name unique. Only characters that are invalid on a common filesystem are
+    replaced, and a leading or trailing dot or space is dropped.
+    """
+    text = _TITLE_UNSAFE_RE.sub("_", unicodedata.normalize("NFC", title))
+    return text.strip(" .")
+
+
+def _item_link_name(item: Any) -> str:
+    """Filename of one recovered link inside its channel folder.
+
+    Without manual metadata the link is the bare ``<video_id><suffix>``. With
+    a title and/or date it becomes ``[<date> - ]<title> [<video_id>]<suffix>``;
+    the bracketed ID stays last so every ownership check that parses the
+    exact ID from a filename keeps working.
+    """
+    video_id = item["video_id"]
+    suffix = item["suffix"]
+    keys = item.keys() if hasattr(item, "keys") else ()
+    title = item["manual_title"] if "manual_title" in keys else None
+    published = item["manual_published"] if "manual_published" in keys else None
+    parts: list[str] = []
+    if isinstance(published, str) and _PUBLISHED_RE.fullmatch(published):
+        parts.append(published)
+    if isinstance(title, str) and title:
+        component = _title_component(title)
+        if component:
+            parts.append(component)
+    label = " - ".join(parts)
+    while label and len(os.fsencode(label)) > _MAX_LINK_LABEL_BYTES:
+        label = label[:-1]
+    label = label.strip(" .")
+    if not label:
+        return f"{video_id}{suffix}"
+    return f"{label} [{video_id}]{suffix}"
+
+
 def _validated_existing_component(value: object) -> str:
     """Validate one exact, top-level component already present in Target."""
     if not isinstance(value, str):
@@ -249,6 +379,56 @@ def _channel_root(channel_id: str) -> Path:
     if not path_within(canonical, (SOURCE_DIR,)):
         raise RecoveredChannelError("Source channel folder escaped SOURCE_DIR", 400)
     return root
+
+
+def list_source_channels() -> list[dict[str, Any]]:
+    """List raw channel directories without requiring TubeArchivist metadata.
+
+    This deliberately inspects only the top level. Media discovery and ownership
+    checks happen when an investigation is opened, rather than walking every
+    archived video just to populate the channel picker.
+    """
+    try:
+        with os.scandir(SOURCE_DIR) as entries:
+            channel_ids = sorted(
+                entry.name
+                for entry in entries
+                if _CHANNEL_ID_RE.fullmatch(entry.name)
+                and entry.is_dir(follow_symlinks=False)
+            )
+    except OSError as exc:
+        raise RecoveredChannelError(
+            f"Could not read source channel folders: {exc}", 503
+        ) from None
+    with get_db() as conn:
+        cases = {
+            row["source_channel_id"]: row
+            for row in conn.execute(
+                "SELECT case_id, source_channel_id, target_channel_name, "
+                "target_component FROM recovered_channel_cases"
+            )
+        }
+        tracked = {
+            row["channel_id"]: row["total"]
+            for row in conn.execute(
+                "SELECT channel_id, COUNT(*) AS total FROM videos "
+                "WHERE channel_id IS NOT NULL GROUP BY channel_id"
+            )
+        }
+    return [
+        {
+            "source_channel_id": channel_id,
+            "case_id": cases[channel_id]["case_id"] if channel_id in cases else None,
+            "target_channel_name": (
+                cases[channel_id]["target_channel_name"] if channel_id in cases else None
+            ),
+            "target_component": (
+                cases[channel_id]["target_component"] if channel_id in cases else None
+            ),
+            "tracked_videos": tracked.get(channel_id, 0),
+        }
+        for channel_id in channel_ids
+    ]
 
 
 def _discover_channel(
@@ -362,6 +542,7 @@ def _item_row(row: sqlite3.Row) -> dict[str, Any]:
         "organized_path": row["organized_path"],
         "organized_at": row["organized_at"],
         "error": row["error"],
+        "link_name": _item_link_name(row),
         "manual_title": row["manual_title"],
         "manual_published": row["manual_published"],
         "metadata_source_url": row["metadata_source_url"],
@@ -402,7 +583,7 @@ def _item_link_state(
         )
     except ValueError:
         link_target = None
-    filename = row["video_id"] + row["suffix"]
+    filename = _item_link_name(row)
     planned_path = (
         TARGET_DIR / target_component / filename
         if isinstance(target_component, str)
@@ -1559,10 +1740,348 @@ def get_case(case_id: str) -> dict[str, Any]:
         }
 
 
+_PENDING_RENAME_KEY = "pending_recovered_case_rename"
+
+
+def _designation_journal_dir() -> Path:
+    return db_module.DB_PATH.parent / "channel-designation-journals"
+
+
+def _pending_case_rename(conn: sqlite3.Connection) -> dict[str, Any] | None:
+    row = conn.execute(
+        "SELECT value FROM app_config WHERE key = ?", (_PENDING_RENAME_KEY,)
+    ).fetchone()
+    if row is None:
+        return None
+    intent = _decode_json(row["value"], None)
+    return intent if isinstance(intent, dict) else None
+
+
+def _commit_case_rename(intent: dict[str, Any]) -> None:
+    """Switch every database path of one case to its renamed folder."""
+    from . import availability_designation
+
+    root = Path(intent["root"])
+    old_root = root / intent["old_component"]
+    new_root = root / intent["new_component"]
+    try:
+        with get_db() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            case = _require_case(conn, intent["case_id"])
+            if (
+                case["source_channel_id"] != intent["channel_id"]
+                or case["target_component"] != intent["old_component"]
+            ):
+                raise RecoveredChannelError(
+                    "The recovered case changed while its folder was being renamed", 409
+                )
+            availability_designation._rewrite_owned_paths(
+                conn, intent["channel_id"], old_root, new_root
+            )
+            conn.execute(
+                """
+                UPDATE recovered_channel_cases
+                SET target_channel_name = ?, target_component = ?,
+                    updated_at = CURRENT_TIMESTAMP
+                WHERE case_id = ? AND target_component = ?
+                """,
+                (
+                    intent["new_name"],
+                    intent["new_component"],
+                    intent["case_id"],
+                    intent["old_component"],
+                ),
+            )
+            availability.upsert_channel_identity(
+                conn,
+                intent["channel_id"],
+                display_name=intent["new_name"],
+                provenance="recovered",
+                storage_component=intent["new_component"],
+            )
+            conn.execute(
+                "UPDATE channel_identities SET revision = revision + 1 "
+                "WHERE channel_id = ?",
+                (intent["channel_id"],),
+            )
+            # A recovered folder is hidden by its folder name. Carry that entry
+            # along so the next scan does not move the renamed folder public.
+            if conn.execute(
+                "SELECT 1 FROM hidden_channels WHERE channel_name = ?",
+                (intent["old_component"],),
+            ).fetchone():
+                conn.execute(
+                    "INSERT OR IGNORE INTO hidden_channels (channel_name) VALUES (?)",
+                    (intent["new_component"],),
+                )
+                conn.execute(
+                    "DELETE FROM hidden_channels WHERE channel_name = ?",
+                    (intent["old_component"],),
+                )
+            _event(
+                conn,
+                intent["case_id"],
+                "case_renamed",
+                actor=intent.get("actor"),
+                details={
+                    "target_channel_name": intent["new_name"],
+                    "target_component": intent["new_component"],
+                    "previous_component": intent["old_component"],
+                    "root": intent["root"],
+                    "published": True,
+                    "rename_method": intent.get("rename_method"),
+                },
+            )
+            conn.execute("DELETE FROM app_config WHERE key = ?", (_PENDING_RENAME_KEY,))
+            conn.commit()
+    except sqlite3.IntegrityError as exc:
+        raise RecoveredChannelError(
+            "Another recovered case already owns that target name", 409
+        ) from exc
+    except availability.AvailabilityError as exc:
+        raise RecoveredChannelError(str(exc), 409) from exc
+
+
+def _recover_pending_case_rename_locked() -> str | None:
+    """Finish or drop a folder rename interrupted between rename and commit.
+
+    The caller holds the designation guard. The intent row is written before
+    the directory is renamed and deleted in the same transaction that rewrites
+    the paths, so its presence means exactly one of the two states below.
+    """
+    with get_db() as conn:
+        intent = _pending_case_rename(conn)
+    if intent is None:
+        return None
+    try:
+        root = Path(intent["root"])
+        old_exists = os.path.lexists(root / intent["old_component"])
+        new_exists = os.path.lexists(root / intent["new_component"])
+    except (KeyError, TypeError) as exc:
+        raise RecoveredChannelError(
+            f"The pending recovered-channel rename record is unreadable: {exc}", 409
+        ) from exc
+    if new_exists and not old_exists:
+        _commit_case_rename(intent)
+        log(
+            "♻️ [RECOVERED CHANNEL] Completed interrupted rename "
+            f"{intent['old_component']} -> {intent['new_component']}"
+        )
+        return "completed"
+    if old_exists and not new_exists:
+        with get_db() as conn:
+            conn.execute("DELETE FROM app_config WHERE key = ?", (_PENDING_RENAME_KEY,))
+            conn.commit()
+        return "discarded"
+    raise RecoveredChannelError(
+        "An interrupted recovered-channel rename left both or neither folder "
+        f"({intent['old_component']!r}, {intent['new_component']!r}); reconcile "
+        "the folders before renaming again",
+        409,
+    )
+
+
+def recover_pending_case_rename() -> str | None:
+    """Startup hook: resolve a crash-left recovered-channel folder rename."""
+    try:
+        with channel_designation.designation_mutation_guard(
+            journal_dir=_designation_journal_dir()
+        ):
+            return _recover_pending_case_rename_locked()
+    except channel_designation.ChannelDesignationError as exc:
+        raise RecoveredChannelError(str(exc), exc.status) from exc
+
+
+def _rename_published_case(
+    case_id: str, name: str, base_component: str, actor: str | None
+) -> dict[str, Any]:
+    """Rename the folder of a case that already has published links.
+
+    The whole directory is renamed in one no-replace operation inside its
+    current root, so every link (including legacy nested ones) keeps its
+    relative place and no link text is rewritten. A durable intent row brackets
+    the rename and the path rewrite so a crash between them is finished on
+    the next start instead of leaving the database pointing at the old name.
+    """
+    from . import availability_designation
+
+    try:
+        with channel_designation.designation_mutation_guard(
+            journal_dir=_designation_journal_dir()
+        ):
+            _recover_pending_case_rename_locked()
+            with get_db() as conn:
+                case = _require_case(conn, case_id)
+                channel_id = case["source_channel_id"]
+                old_component = case["target_component"]
+                new_component = _confirmed_recovered_component(
+                    conn, channel_id, base_component
+                )
+                if _active_job(conn, case_id) or _active_reference_repair(conn, case_id):
+                    raise RecoveredChannelError(
+                        "Wait for the active job before renaming", 409
+                    )
+                if availability_designation._active_jobs(conn, channel_id):
+                    raise RecoveredChannelError(
+                        "Wait for the active availability check before renaming", 409
+                    )
+                if new_component == old_component:
+                    if case["target_channel_name"] != name:
+                        conn.execute(
+                            "UPDATE recovered_channel_cases SET target_channel_name = ?, "
+                            "updated_at = CURRENT_TIMESTAMP WHERE case_id = ?",
+                            (name, case_id),
+                        )
+                        conn.commit()
+                    return get_case(case_id)["case"]
+                component_collision = _target_component_collision(
+                    conn, new_component, exclude_case_id=case_id
+                )
+                if component_collision:
+                    raise RecoveredChannelError(component_collision, 409)
+                locations = [
+                    root
+                    for root in (TARGET_DIR, HIDDEN_DIR)
+                    if os.path.lexists(root / old_component)
+                ]
+                if not locations:
+                    raise RecoveredChannelError(
+                        "The published channel folder is missing; repair its links "
+                        "before renaming",
+                        409,
+                    )
+                if len(locations) > 1:
+                    raise RecoveredChannelError(
+                        "The channel folder exists in both Target and Hidden", 409
+                    )
+                root = locations[0]
+                if any(
+                    os.path.lexists(candidate / new_component)
+                    for candidate in (TARGET_DIR, HIDDEN_DIR)
+                ):
+                    raise RecoveredChannelError(
+                        "A folder with the requested name already exists", 409
+                    )
+                owners = availability_designation._folder_owners(
+                    conn, root, old_component
+                )
+                if owners != {channel_id}:
+                    raise RecoveredChannelError(
+                        "The channel folder is not owned exclusively by this "
+                        "recovered channel",
+                        409,
+                    )
+            try:
+                root_fd = os.open(root, _DIRECTORY_FLAGS)
+            except OSError as exc:
+                raise RecoveredChannelError(
+                    f"Target root is unavailable: {exc}", 409
+                ) from exc
+            try:
+                collision = channel_designation._casefold_collision(root, new_component)
+                if collision is not None:
+                    raise RecoveredChannelError(
+                        "A case-insensitive variant of the requested folder name "
+                        "already exists",
+                        409,
+                    )
+                source_stat = os.stat(old_component, dir_fd=root_fd, follow_symlinks=False)
+                if not stat.S_ISDIR(source_stat.st_mode):
+                    raise RecoveredChannelError(
+                        "The published channel folder is not a real directory", 409
+                    )
+                intent = {
+                    "case_id": case_id,
+                    "channel_id": channel_id,
+                    "root": str(root),
+                    "old_component": old_component,
+                    "new_component": new_component,
+                    "new_name": name,
+                    "actor": actor,
+                }
+                with get_db() as conn:
+                    conn.execute(
+                        "INSERT OR REPLACE INTO app_config (key, value) VALUES (?, ?)",
+                        (_PENDING_RENAME_KEY, _json(intent)),
+                    )
+                    conn.commit()
+                moved = False
+                try:
+                    with media_mutation_guard(
+                        trees=(root / old_component,),
+                        action="rename this recovered channel folder",
+                    ):
+                        intent["rename_method"] = (
+                            channel_designation._rename_directory_noreplace_compat(
+                                root_fd,
+                                old_component,
+                                new_component,
+                                (source_stat.st_dev, source_stat.st_ino),
+                            )
+                        )
+                        moved = True
+                        try:
+                            os.fsync(root_fd)
+                        except OSError:
+                            pass
+                        _commit_case_rename(intent)
+                except BaseException:
+                    if moved:
+                        try:
+                            channel_designation._rename_directory_noreplace_compat(
+                                root_fd,
+                                new_component,
+                                old_component,
+                                (source_stat.st_dev, source_stat.st_ino),
+                            )
+                            moved = False
+                        except Exception as rollback_error:  # noqa: BLE001
+                            log(
+                                "❌ [RECOVERED CHANNEL] Could not roll back folder "
+                                f"rename {new_component} -> {old_component}: "
+                                f"{rollback_error}. It will be completed on restart."
+                            )
+                    if not moved:
+                        with get_db() as conn:
+                            conn.execute(
+                                "DELETE FROM app_config WHERE key = ?",
+                                (_PENDING_RENAME_KEY,),
+                            )
+                            conn.commit()
+                    raise
+            finally:
+                os.close(root_fd)
+    except channel_designation.ChannelDesignationError as exc:
+        raise RecoveredChannelError(str(exc), exc.status) from exc
+    except MediaReservationConflict as exc:
+        raise RecoveredChannelError(str(exc), 409) from exc
+    except FileExistsError as exc:
+        raise RecoveredChannelError(
+            "A folder with the requested name already exists", 409
+        ) from exc
+    except OSError as exc:
+        raise RecoveredChannelError(
+            f"Could not safely rename the recovered channel folder: {exc}", 409
+        ) from exc
+    log(
+        f"✏️ [RECOVERED CHANNEL] Renamed channel folder {root / old_component} "
+        f"-> {root / new_component}"
+    )
+    return get_case(case_id)["case"]
+
+
 def update_case(
     case_id: str, data: dict[str, Any], actor: str | None = None
 ) -> dict[str, Any]:
     name, component = _validated_target_name(data.get("target_channel_name"))
+    with get_db() as conn:
+        _require_case(conn, case_id)
+        published = conn.execute(
+            "SELECT 1 FROM recovered_channel_items WHERE case_id = ? AND organized_path IS NOT NULL",
+            (case_id,),
+        ).fetchone()
+    if published:
+        return _rename_published_case(case_id, name, component, actor)
     with get_db() as conn:
         conn.execute("BEGIN IMMEDIATE")
         current_case = _require_case(conn, case_id)
@@ -1576,7 +2095,7 @@ def update_case(
             (case_id,),
         ).fetchone():
             raise RecoveredChannelError(
-                "A case cannot be renamed after it has published links", 409
+                "The case published links while it was being renamed; try again", 409
             )
         component_collision = _target_component_collision(
             conn, component, exclude_case_id=case_id
@@ -1834,6 +2353,299 @@ def update_item(
         )
         conn.commit()
         return _item_row(_require_item(conn, case_id, item_id))
+
+
+def _item_with_owner(conn: sqlite3.Connection, item_id: str) -> sqlite3.Row:
+    """One item joined with the case and videos columns link health needs."""
+    row = conn.execute(
+        """
+        SELECT recovered_channel_items.*,
+               recovered_channel_cases.source_channel_id AS source_channel_id,
+               recovered_channel_cases.target_component AS target_component,
+               videos.status AS recovered_owner_status,
+               videos.symlink AS recovered_owner_symlink
+        FROM recovered_channel_items
+        JOIN recovered_channel_cases USING (case_id)
+        LEFT JOIN videos ON videos.video_id = recovered_channel_items.video_id
+        WHERE recovered_channel_items.item_id = ?
+        """,
+        (item_id,),
+    ).fetchone()
+    if row is None:
+        raise RecoveredChannelError("Recovered item not found", 404)
+    return row
+
+
+def _managed_root_for_direct_link(
+    organized: Path, component: str, filename: str
+) -> Path | None:
+    return next(
+        (
+            root
+            for root in (TARGET_DIR, HIDDEN_DIR)
+            if organized == root / component / filename
+        ),
+        None,
+    )
+
+
+def update_item_metadata(
+    case_id: str,
+    item_id: str,
+    data: dict[str, Any],
+    actor: str | None = None,
+) -> dict[str, Any]:
+    """Record a manually researched title/date and rename the link to match.
+
+    Before publication this only stores the metadata, and the link is created
+    under its titled name. For a published link the new name is created
+    first, the database is switched to it in one transaction, and only then
+    is the old name removed, so the database never points at a missing link.
+    The immutable source file is never touched.
+    """
+    if not isinstance(data, dict) or not data:
+        raise RecoveredChannelError("Request body must be a non-empty object")
+    if not set(data).issubset(_ITEM_METADATA_FIELDS):
+        raise RecoveredChannelError(
+            "Only manual_title, manual_published, metadata_source_url, and "
+            "metadata_notes may be changed"
+        )
+    validators = {
+        "manual_title": _validated_manual_title,
+        "manual_published": _validated_manual_published,
+        "metadata_source_url": _validated_metadata_url,
+        "metadata_notes": _validated_metadata_notes,
+    }
+    changes = {key: validators[key](value) for key, value in data.items()}
+
+    def metadata_assignments(values: dict[str, Any]) -> tuple[str, list[Any]]:
+        return (
+            ", ".join(f"{field} = ?" for field in _ITEM_METADATA_FIELDS),
+            [values[field] for field in _ITEM_METADATA_FIELDS],
+        )
+
+    with LIBRARY_MUTATION_LOCK:
+        with get_db() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            case = _require_case(conn, case_id)
+            row = _require_item(conn, case_id, item_id)
+            if _active_job(conn, case_id) or _active_reference_repair(conn, case_id):
+                raise RecoveredChannelError(
+                    "Wait for the active job before editing video details", 409
+                )
+            merged = {**{key: row[key] for key in row.keys()}, **changes}
+            old_name = _item_link_name(row)
+            new_name = _item_link_name(merged)
+            organized = (
+                Path(row["organized_path"])
+                if isinstance(row["organized_path"], str)
+                else None
+            )
+            managed_root = (
+                _managed_root_for_direct_link(organized, case["target_component"], old_name)
+                if organized is not None
+                else None
+            )
+            needs_link_rename = bool(
+                organized is not None and managed_root is not None and old_name != new_name
+            )
+            if not needs_link_rename:
+                assignments, values = metadata_assignments(merged)
+                conn.execute(
+                    f"UPDATE recovered_channel_items SET {assignments}, "
+                    "updated_at = CURRENT_TIMESTAMP WHERE item_id = ?",
+                    (*values, item_id),
+                )
+                if organized is not None:
+                    conn.execute(
+                        "UPDATE videos SET title = ?, published = ?, "
+                        "last_updated = CURRENT_TIMESTAMP "
+                        "WHERE video_id = ? AND symlink = ? AND status = 'recovered'",
+                        (
+                            merged["manual_title"] or row["video_id"],
+                            merged["manual_published"],
+                            row["video_id"],
+                            row["organized_path"],
+                        ),
+                    )
+                _event(
+                    conn,
+                    case_id,
+                    "item_metadata_changed",
+                    actor=actor,
+                    item_id=item_id,
+                    details={
+                        **changes,
+                        "link_renamed": False,
+                        "link_kept_reason": (
+                            "The link is not a direct entry of the recovered folder"
+                            if organized is not None
+                            and managed_root is None
+                            and old_name != new_name
+                            else None
+                        ),
+                    },
+                )
+                conn.execute(
+                    "UPDATE recovered_channel_cases SET updated_at = CURRENT_TIMESTAMP "
+                    "WHERE case_id = ?",
+                    (case_id,),
+                )
+                conn.commit()
+                return _item_row(_item_with_owner(conn, item_id))
+            component = case["target_component"]
+            source = Path(row["source_path"])
+            fingerprint_error = _fingerprint_error(row, case["source_channel_id"])
+            conn.rollback()
+
+        assert organized is not None and managed_root is not None
+        if fingerprint_error:
+            raise RecoveredChannelError(fingerprint_error, 409)
+        try:
+            expected_target = str(HOST_SOURCE_BASE / source.relative_to(SOURCE_DIR))
+        except ValueError:
+            raise RecoveredChannelError(
+                "Recovered source is outside the configured source root", 409
+            ) from None
+        destination = managed_root / component / new_name
+        root_fd: int | None = None
+        component_fd: int | None = None
+        try:
+            with media_mutation_guard(
+                paths=(organized, destination),
+                action="rename this recovered channel link",
+            ):
+                root_fd, component_fd = _open_managed_component(
+                    managed_root, component, create=False
+                )
+                old_state = _link_state_at(component_fd, old_name)
+                resolved_target = resolve_media_source(organized)
+                if (
+                    old_state is None
+                    or old_state["mode"] != stat.S_IFLNK
+                    or (
+                        old_state["target"] != expected_target
+                        and (resolved_target is None or Path(resolved_target) != source)
+                    )
+                ):
+                    raise RecoveredChannelError(
+                        "The published link is missing or no longer points at its "
+                        "inspected source; repair it before renaming",
+                        409,
+                    )
+                link_target = old_state["target"]
+                created_identity: tuple[int, int] | None = None
+                new_state = _link_state_at(component_fd, new_name)
+                if new_state is None:
+                    os.symlink(link_target, new_name, dir_fd=component_fd)
+                    new_state = _link_state_at(component_fd, new_name)
+                    if new_state is None:
+                        raise RecoveredChannelError(
+                            "The renamed link disappeared during publication", 409
+                        )
+                    created_identity = (new_state["device"], new_state["inode"])
+                elif not (
+                    new_state["mode"] == stat.S_IFLNK
+                    and new_state["target"] == link_target
+                ):
+                    raise RecoveredChannelError(
+                        "Another entry already uses the new link name; it will "
+                        "not be overwritten",
+                        409,
+                    )
+                try:
+                    with get_db() as conn:
+                        conn.execute("BEGIN IMMEDIATE")
+                        current_case = _require_case(conn, case_id)
+                        current = _require_item(conn, case_id, item_id)
+                        if (
+                            current_case["target_component"] != component
+                            or current["organized_path"] != str(organized)
+                            or _item_link_name(current) != old_name
+                            or _active_job(conn, case_id)
+                            or _active_reference_repair(conn, case_id)
+                        ):
+                            raise RecoveredChannelError(
+                                "The item changed while its link was being renamed", 409
+                            )
+                        owner_update = conn.execute(
+                            "UPDATE videos SET symlink = ?, title = ?, published = ?, "
+                            "last_updated = CURRENT_TIMESTAMP "
+                            "WHERE video_id = ? AND symlink = ? AND status = 'recovered'",
+                            (
+                                str(destination),
+                                merged["manual_title"] or row["video_id"],
+                                merged["manual_published"],
+                                row["video_id"],
+                                str(organized),
+                            ),
+                        )
+                        if owner_update.rowcount != 1:
+                            raise RecoveredChannelError(
+                                "Recovered database ownership no longer matches this item",
+                                409,
+                            )
+                        assignments, values = metadata_assignments(merged)
+                        item_update = conn.execute(
+                            f"UPDATE recovered_channel_items SET {assignments}, "
+                            "organized_path = ?, updated_at = CURRENT_TIMESTAMP "
+                            "WHERE item_id = ? AND organized_path = ?",
+                            (*values, str(destination), item_id, str(organized)),
+                        )
+                        if item_update.rowcount != 1:
+                            raise RecoveredChannelError(
+                                "Recovered item history changed during the rename", 409
+                            )
+                        _event(
+                            conn,
+                            case_id,
+                            "item_metadata_changed",
+                            actor=actor,
+                            item_id=item_id,
+                            details={
+                                **changes,
+                                "link_renamed": True,
+                                "previous_path": str(organized),
+                                "path": str(destination),
+                            },
+                        )
+                        conn.execute(
+                            "UPDATE recovered_channel_cases SET "
+                            "updated_at = CURRENT_TIMESTAMP WHERE case_id = ?",
+                            (case_id,),
+                        )
+                        _assert_pinned_managed_root(
+                            managed_root, root_fd, component_fd, component
+                        )
+                        conn.commit()
+                except Exception:
+                    if created_identity is not None:
+                        _remove_created_symlink_at(
+                            component_fd, new_name, link_target, created_identity
+                        )
+                    raise
+                # The database now owns the new name. Retire exactly the link
+                # inode verified above; anything else at the old name stays.
+                _remove_created_symlink_at(
+                    component_fd,
+                    old_name,
+                    link_target,
+                    (old_state["device"], old_state["inode"]),
+                )
+        except MediaReservationConflict as exc:
+            raise RecoveredChannelError(str(exc), 409) from exc
+        except OSError as exc:
+            raise RecoveredChannelError(
+                f"Could not safely rename the recovered link: {exc}", 409
+            ) from exc
+        finally:
+            if component_fd is not None:
+                os.close(component_fd)
+            if root_fd is not None:
+                os.close(root_fd)
+    log(f"✏️ [RECOVERED CHANNEL] Renamed link {organized} -> {destination}")
+    with get_db() as conn:
+        return _item_row(_item_with_owner(conn, item_id))
 
 
 def bulk_decision(
@@ -2853,6 +3665,7 @@ def _organization_selection_state(
             "decision": row["decision"],
             "expected_duration_seconds": row["expected_duration_seconds"],
             "sha256": row["sha256"],
+            "link_name": _item_link_name(row),
             "fingerprint": [
                 row[name]
                 for name in (
@@ -2899,9 +3712,7 @@ def build_organization_plan(
         token_items: list[dict[str, Any]] = []
         conflicts: list[dict[str, Any]] = []
         for row in rows:
-            destination = TARGET_DIR / case["target_component"] / (
-                row["video_id"] + row["suffix"]
-            )
+            destination = TARGET_DIR / case["target_component"] / _item_link_name(row)
             error: str | None = folder_error
             if error is None and id_counts[row["video_id"]] > 1:
                 if scope == "likely_usable":
@@ -3094,9 +3905,7 @@ def start_organization(
             )
         for planned in plan["items"]:
             current = current_by_id[planned["item_id"]]
-            destination = TARGET_DIR / case["target_component"] / (
-                current["video_id"] + current["suffix"]
-            )
+            destination = TARGET_DIR / case["target_component"] / _item_link_name(current)
             if (
                 planned["video_id"] != current["video_id"]
                 or planned["source_path"] != current["source_path"]
@@ -3221,9 +4030,7 @@ def _organization_item_snapshot_matches(
     snapshot: dict[str, Any],
     scope: str,
 ) -> bool:
-    destination = TARGET_DIR / case["target_component"] / (
-        row["video_id"] + row["suffix"]
-    )
+    destination = TARGET_DIR / case["target_component"] / _item_link_name(row)
     return (
         snapshot.get("scope") == scope
         and snapshot.get("item_id") == row["item_id"]
@@ -3338,9 +4145,7 @@ def _organize_one(
                 "Token-bound organization item changed before execution", 409
             )
         source = Path(item["source_path"])
-        destination = TARGET_DIR / case["target_component"] / (
-            item["video_id"] + item["suffix"]
-        )
+        destination = TARGET_DIR / case["target_component"] / _item_link_name(item)
         expected_checksum = item["sha256"]
 
     flags = os.O_RDONLY | getattr(os, "O_CLOEXEC", 0) | getattr(os, "O_NOFOLLOW", 0)
@@ -3473,7 +4278,7 @@ def _organize_one(
                     current_destination = (
                         TARGET_DIR
                         / current_case["target_component"]
-                        / (current_item["video_id"] + current_item["suffix"])
+                        / _item_link_name(current_item)
                     )
                     if current_destination != destination:
                         raise RecoveredChannelError(
@@ -3493,13 +4298,15 @@ def _organize_one(
                         INSERT INTO videos
                             (video_id, title, channel, channel_id, published, symlink,
                              status, is_live, adopted_real)
-                        VALUES (?, ?, ?, ?, NULL, ?, 'recovered', 0, 0)
+                        VALUES (?, ?, ?, ?, ?, ?, 'recovered', 0, 0)
                         """,
                         (
                             current_item["video_id"],
-                            current_item["video_id"],
+                            current_item["manual_title"]
+                            or current_item["video_id"],
                             current_case["target_component"],
                             current_case["source_channel_id"],
+                            current_item["manual_published"],
                             str(destination),
                         ),
                     )
@@ -3648,7 +4455,7 @@ def repair_recovered_link(
             )
         source = Path(item["source_path"])
         destination = Path(item["organized_path"])
-        filename = item["video_id"] + item["suffix"]
+        filename = _item_link_name(item)
         managed_root = next(
             (
                 root

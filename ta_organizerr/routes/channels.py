@@ -3,8 +3,9 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from flask import Blueprint, jsonify, request
+from flask import Blueprint, jsonify, request, session
 
+from .. import channel_layout
 from ..auth import requires_auth
 from ..config import SOURCE_DIR
 from ..db import get_db
@@ -24,6 +25,31 @@ def api_get_channels():
         ).fetchall()
     channels = [row["channel"] for row in rows if row["channel"]]
     return jsonify(channels)
+
+
+@bp.route("/identities", methods=["GET"])
+@requires_auth
+def api_get_channel_identities():
+    """Every channel ID with its folder, name history, and pending rename."""
+    identities = channel_layout.list_channel_identities()
+    return jsonify({
+        "channels": identities,
+        "renamed_count": sum(1 for item in identities if item["renamed"]),
+        "shared_name_count": sum(1 for item in identities if item["shares_name"]),
+        "rename_policy": channel_layout.CHANNEL_RENAME_POLICY,
+    })
+
+
+@bp.route("/identities/<channel_id>/apply-name", methods=["POST"])
+@requires_auth
+def api_apply_channel_name(channel_id: str):
+    try:
+        result = channel_layout.apply_upstream_name(
+            channel_id, actor=session.get("username")
+        )
+    except channel_layout.ChannelLayoutError as exc:
+        return jsonify({"error": str(exc)}), exc.status
+    return jsonify(result)
 
 
 @bp.route("/videos", methods=["GET"])

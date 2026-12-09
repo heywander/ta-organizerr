@@ -8,7 +8,13 @@ import threading
 import traceback
 from pathlib import Path
 
-from . import availability, channel_designation, db as db_module, video_designation
+from . import (
+    availability,
+    channel_designation,
+    channel_layout,
+    db as db_module,
+    video_designation,
+)
 from .config import HIDDEN_DIR, HOST_SOURCE_BASE, SOURCE_DIR, TARGET_DIR
 from .db import get_db, restore_codecs, stash_codecs
 from .logging_util import log
@@ -320,10 +326,17 @@ def _registered_channel_components(
 def _enforce_hidden_locations(
     hidden_channels: set[str],
     component_map: dict[str, str] | None = None,
+    extra_components: set[str] | None = None,
 ) -> None:
+    """Keep hidden channel folders out of the public root.
+
+    ``hidden_channels`` are names that are not bound to a channel ID and are
+    therefore resolved through the name layout. ``extra_components`` are the
+    exact folders of channels hidden by ID.
+    """
     log("🙈 Enforcing hidden channel status...")
     component_map = component_map or _channel_component_map(hidden_channels)
-    sanitized_hidden: set[str] = set()
+    sanitized_hidden: set[str] = set(extra_components or ())
     for name in hidden_channels:
         component = component_map.get(name, channel_component(name))
         sanitized_hidden.add(component)
@@ -569,6 +582,17 @@ def _process_videos_unlocked() -> str | None:
         log(f"❌ {msg}")
         return msg
 
+    # Decide every channel ID's folder before touching the filesystem. A scan
+    # that cannot establish identity must not guess a layout from names.
+    try:
+        layout = channel_layout.plan_channel_layout(
+            video_map, managed_roots=(TARGET_DIR, HIDDEN_DIR)
+        )
+    except Exception as exc:  # noqa: BLE001 — never link with an unknown layout
+        msg = f"Aborting scan because channel identities could not be resolved: {exc}"
+        log(f"❌ {msg}")
+        return msg
+
     with get_db() as conn:
         rows = conn.execute("SELECT channel_name FROM hidden_channels").fetchall()
         prior_link_rows = conn.execute(
@@ -593,13 +617,28 @@ def _process_videos_unlocked() -> str | None:
         for meta in video_map.values()
         if isinstance(meta, dict) and meta.get("channel_name") is not None
     } | hidden_channels
+    # Names resolve folders only for metadata without a channel ID. Every
+    # identified channel uses the folder persisted for its exact ID, so two
+    # channels with one name can never be merged through this map.
     component_map = _channel_component_map(all_channel_names)
-    registered_by_id, registered_by_name = _registered_channel_components(video_map)
-    component_map.update(registered_by_name)
+    registered_by_id, _registered_by_name = _registered_channel_components(video_map)
+    unidentified_hidden_names = {
+        str(meta["channel_name"])
+        for meta in video_map.values()
+        if isinstance(meta, dict)
+        and not meta.get("channel_id")
+        and meta.get("channel_name") in hidden_channels
+    }
 
     HIDDEN_DIR.mkdir(parents=True, exist_ok=True)
     cleanup_old_folders()
-    _enforce_hidden_locations(hidden_channels, component_map)
+    _enforce_hidden_locations(
+        (hidden_channels - layout.hidden_names)
+        | layout.legacy_hidden_names
+        | unidentified_hidden_names,
+        component_map,
+        layout.hidden_components,
+    )
     managed_link_index = _index_managed_links(prior_link_rows)
     # A recovered link is an explicit human classification backed by a durable
     # inspection record. A later TubeArchivist metadata appearance must not
@@ -667,7 +706,10 @@ def _process_videos_unlocked() -> str | None:
                 meta.get("channel_id"),
                 component_map.get(channel_name, channel_component(channel_name)),
             )
-            is_hidden = meta["channel_name"] in hidden_channels
+            if meta.get("channel_id"):
+                is_hidden = meta["channel_id"] in layout.hidden_ids
+            else:
+                is_hidden = meta["channel_name"] in hidden_channels
             target_root = HIDDEN_DIR if is_hidden else TARGET_DIR
 
             channel_dir = target_root / sanitized_channel

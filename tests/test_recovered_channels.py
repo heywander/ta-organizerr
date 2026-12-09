@@ -238,6 +238,55 @@ class RecoveredChannelTestCase(unittest.TestCase):
 
 
 class RecoveredChannelInventoryTests(RecoveredChannelTestCase):
+    def test_source_channel_picker_reads_only_real_canonical_directories(self) -> None:
+        self.make_media()
+        self.make_media(SECOND_VIDEO_ID, channel_id=OTHER_CHANNEL_ID)
+        (self.source_dir / "Human channel name").mkdir()
+        (self.source_dir / (SOURCE_CHANNEL_ID + "extra")).mkdir()
+        (self.source_dir / ("uc" + "b" * 22)).mkdir()
+        (self.source_dir / ("UC" + "c" * 22)).write_bytes(b"not a directory")
+        outside = self.root / "outside-source"
+        outside.mkdir()
+        (self.source_dir / ("UC" + "d" * 22)).symlink_to(outside, target_is_directory=True)
+
+        with patch.object(
+            recovery, "fetch_all_metadata", side_effect=AssertionError("TubeArchivist unavailable")
+        ):
+            channels = recovered_channels.list_source_channels()
+
+        self.assertEqual(
+            [channel["source_channel_id"] for channel in channels],
+            sorted([SOURCE_CHANNEL_ID, OTHER_CHANNEL_ID]),
+        )
+        self.assertTrue(all(channel["case_id"] is None for channel in channels))
+        self.assertTrue(all(channel["tracked_videos"] == 0 for channel in channels))
+        self.assertEqual(list(self.target_dir.iterdir()), [])
+
+    def test_source_channel_picker_includes_saved_name_and_library_ownership(self) -> None:
+        self.make_media()
+        case = self.create_case("A lost channel")
+        with db.get_db() as conn:
+            conn.execute(
+                "INSERT INTO videos (video_id, channel_id) VALUES (?, ?)",
+                (SECOND_VIDEO_ID, SOURCE_CHANNEL_ID),
+            )
+            conn.commit()
+
+        self.assertEqual(recovered_channels.list_source_channels(), [{
+            "source_channel_id": SOURCE_CHANNEL_ID,
+            "case_id": self.case_id(case),
+            "target_channel_name": "A lost channel",
+            "target_component": "A lost channel [Recovered]",
+            "tracked_videos": 1,
+        }])
+
+    def test_source_channel_picker_reports_an_unavailable_download_mount(self) -> None:
+        self.source_dir.rmdir()
+        with self.assertRaises(recovered_channels.RecoveredChannelError) as caught:
+            recovered_channels.list_source_channels()
+        self.assertEqual(caught.exception.status, 503)
+        self.assertIn("Could not read source channel folders", str(caught.exception))
+
     def test_existing_target_attach_accounts_for_nested_links_and_source_only_media(self) -> None:
         linked_source = self.make_media(VIDEO_ID, payload=b"legacy-linked")
         source_only = self.make_media(SECOND_VIDEO_ID, payload=b"not-yet-linked")
@@ -2936,9 +2985,53 @@ class RecoveredChannelRouteTests(RecoveredChannelTestCase):
         detour.mkdir(exist_ok=True)
         return detour / ".." / path.name
 
+    def test_source_channel_rebuild_publishes_id_links_without_tubearchivist(self) -> None:
+        source = self.make_media()
+        original = self.source_signature(source)
+        self.login()
+        with patch(
+            "ta_organizerr.ta_api.requests.get",
+            side_effect=AssertionError("Recovery must not require a network request"),
+        ):
+            response = self.client.get("/api/recovery/channel-cases/source-channels")
+            self.assertEqual(response.status_code, 200)
+            self.assertEqual(
+                response.json["channels"][0]["source_channel_id"], SOURCE_CHANNEL_ID
+            )
+            created = self.client.post("/api/recovery/channel-cases", json={
+                "source_channel_id": response.json["channels"][0]["source_channel_id"],
+                "target_channel_name": "Metadata was lost",
+            })
+            self.assertEqual(created.status_code, 201)
+            self.assertEqual(
+                created.json["case"]["target_component"], "Metadata was lost [Recovered]"
+            )
+            self.assertEqual(list(self.target_dir.iterdir()), [])
+            case_id = self.case_id(created.json["case"])
+            item = self.items(case_id)[0]
+            self.seed_completed_inspection(item)
+            self.approve(case_id, item)
+            _plan, job = self.organize(case_id)
+            self.assertEqual(job["status"], "completed")
+        self.assertEqual(self.source_signature(source), original)
+        destination = self.target_dir / "Metadata was lost [Recovered]" / source.name
+        self.assertTrue(destination.is_symlink())
+        self.assertEqual(
+            os.readlink(destination),
+            str(self.host_source_dir / SOURCE_CHANNEL_ID / source.name),
+        )
+
+    def test_source_channels_route_reports_missing_mount_as_json(self) -> None:
+        self.source_dir.rmdir()
+        self.login()
+        response = self.client.get("/api/recovery/channel-cases/source-channels")
+        self.assertEqual(response.status_code, 503)
+        self.assertIn("Could not read source channel folders", response.json["error"])
+
     def test_every_case_read_and_mutation_route_requires_authentication(self) -> None:
         endpoints = (
             ("get", "/api/recovery/channel-cases", None),
+            ("get", "/api/recovery/channel-cases/source-channels", None),
             ("post", "/api/recovery/channel-cases", {}),
             ("post", "/api/recovery/channel-cases/attach-plan", {}),
             ("post", "/api/recovery/channel-cases/attach", {}),
