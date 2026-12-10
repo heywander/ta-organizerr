@@ -374,6 +374,76 @@ textarea::placeholder {
   color: #f0d4ce;
 }
 
+.notice--success {
+  border-color: var(--success);
+}
+
+.notice--warning {
+  border-color: var(--warning);
+}
+
+/* Small label on a row: "Hidden", "Renamed upstream", a file's state. */
+.tag {
+  display: inline-block;
+  padding: 1px 5px;
+  border: 1px solid var(--line);
+  color: var(--text-soft);
+  font-size: 9px;
+  font-weight: 700;
+  letter-spacing: 0.03em;
+  text-transform: uppercase;
+  white-space: nowrap;
+}
+
+.tag--warn {
+  border-color: var(--warning);
+  color: var(--warning);
+}
+
+.tag--bad {
+  border-color: var(--danger);
+  color: #f1d3cc;
+}
+
+.tag--good {
+  border-color: var(--success);
+  color: var(--success);
+}
+
+.empty-state {
+  display: flex;
+  min-height: 96px;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  padding: 20px 12px;
+  color: var(--text-muted);
+  font-size: 12px;
+  text-align: center;
+}
+
+.empty-state > i {
+  font-size: 18px;
+}
+
+.spin {
+  display: inline-block;
+  animation: ui-spin 1.2s linear infinite;
+}
+
+@keyframes ui-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .spin {
+    animation: none;
+  }
+}
+
 table {
   border-collapse: collapse;
 }

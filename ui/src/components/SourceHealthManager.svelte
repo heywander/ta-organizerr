@@ -15,21 +15,16 @@
         type SourceHealthSettings,
         type SourceHealthVideo,
     } from "../lib/sourceHealth";
+    import { notify } from "../lib/notify";
+    import Collapsible from "./ui/Collapsible.svelte";
+    import PageHeader from "./ui/PageHeader.svelte";
+    import RowMenu from "./ui/RowMenu.svelte";
+    import StatStrip from "./ui/StatStrip.svelte";
 
     const ACTIVE_POLL_MS = 5000;
     const CHANNEL_CHECK_POLL_MS = 15000;
     const IDLE_POLL_MS = 30000;
     const PER_PAGE = 50;
-    const FILTERS: { id: string; label: string }[] = [
-        { id: "attention", label: "Needs attention" },
-        { id: "bad", label: "Will not play" },
-        { id: "suspect", label: "Suspect" },
-        { id: "warning", label: "Minor warnings" },
-        { id: "redownloads", label: "Re-downloads" },
-        { id: "dismissed", label: "Dismissed" },
-        { id: "all", label: "All tracked" },
-    ];
-
     let overview: SourceHealthOverview | null = null;
     let settings: SourceHealthSettings | null = null;
     let list: SourceHealthList | null = null;
@@ -39,7 +34,6 @@
     let page = 1;
     let loading = true;
     let error: string | null = null;
-    let notice: string | null = null;
     let busy = new Set<string>();
     let savingSettings = false;
     let testingWebhook = false;
@@ -161,16 +155,14 @@
     async function act(key: string, run: () => Promise<string | void>) {
         if (busy.has(key)) return;
         busy = new Set(busy).add(key);
-        error = null;
-        notice = null;
         try {
             const result = await run();
-            if (result) notice = result;
+            if (result) notify(result, { tone: "success" });
             await loadData();
             announceSourceHealthChange();
             schedule();
         } catch (caught) {
-            error = message(caught);
+            notify(message(caught), { tone: "error" });
         } finally {
             const next = new Set(busy);
             next.delete(key);
@@ -267,23 +259,22 @@
             return;
         }
         savingSettings = true;
-        error = null;
-        notice = null;
         try {
             settings = await sourceHealthRequest<SourceHealthSettings>("/settings", {
                 method: "PUT",
                 headers: { "Content-Type": "application/json" },
                 body: JSON.stringify({ auto_redownload: wanted }),
             });
-            notice = wanted
-                ? "Automatic re-download is on."
-                : "Automatic re-download is off.";
+            notify(
+                wanted ? "Automatic re-download is on." : "Automatic re-download is off.",
+                { tone: "success" },
+            );
             // Confirmed-bad videos are queued on the worker's next pass.
             if (timer) clearTimeout(timer);
             timer = setTimeout(poll, ACTIVE_POLL_MS * 3);
         } catch (caught) {
             input.checked = !wanted;
-            error = message(caught);
+            notify(message(caught), { tone: "error" });
         } finally {
             savingSettings = false;
         }
@@ -291,13 +282,11 @@
 
     async function testWebhook() {
         testingWebhook = true;
-        error = null;
-        notice = null;
         try {
             await postSourceHealth("/webhook/test");
-            notice = "Test alert delivered.";
+            notify("Test alert delivered.", { tone: "success" });
         } catch (caught) {
-            error = message(caught);
+            notify(message(caught), { tone: "error" });
         } finally {
             testingWebhook = false;
         }
@@ -305,18 +294,112 @@
 
     async function startSweep() {
         startingSweep = true;
-        error = null;
-        notice = null;
         try {
             await postSourceHealth("/sweep");
-            notice = "Checking every source file now.";
+            notify("Checking every source file now.");
             await loadData();
             schedule();
         } catch (caught) {
-            error = message(caught);
+            notify(message(caught), { tone: "error" });
         } finally {
             startingSweep = false;
         }
+    }
+
+    // The summary tiles are also the filter for the list below them.
+    $: tiles = [
+        {
+            id: "attention",
+            label: "Needs attention",
+            value: overview?.attention ?? "–",
+            tone: (overview?.attention ?? 0) > 0 ? ("warning" as const) : ("" as const),
+        },
+        {
+            id: "bad",
+            label: "Will not play",
+            value: overview?.bad ?? "–",
+            tone: (overview?.bad ?? 0) > 0 ? ("danger" as const) : ("" as const),
+        },
+        { id: "suspect", label: "Suspect", value: overview?.suspect ?? "–" },
+        { id: "warning", label: "Minor warnings", value: overview?.warning ?? "–" },
+        {
+            id: "redownloads",
+            label: "Re-downloads",
+            value: overview ? overview.redownloading + overview.needs_review : "–",
+            tone: (overview?.needs_review ?? 0) > 0 ? ("danger" as const) : ("" as const),
+            title: overview
+                ? `${overview.redownloading} in progress, ${overview.needs_review} to review`
+                : undefined,
+        },
+        { id: "all", label: "All tracked", value: overview?.tracked ?? "–" },
+    ];
+
+    // One main button per row, chosen by what the video needs next. Everything
+    // else that applies goes in the row's More menu.
+    type RowAction = "accept" | "redownload" | "withdraw" | "recheck" | "deleteBackup" | "dismiss";
+
+    function rowActions(video: SourceHealthVideo): RowAction[] {
+        const attempt = video.redownload;
+        const actions: RowAction[] = [];
+        // A dismissed video is out of the way on purpose; offer to bring it back first.
+        if (video.dismissed) actions.push("dismiss");
+        if (attempt?.status === "needs_review") actions.push("accept");
+        if (video.can_redownload) actions.push("redownload");
+        if (attempt?.status === "queued") actions.push("withdraw");
+        if (!attempt?.active) actions.push("recheck");
+        if (video.backup_redownload_id && !attempt?.active && attempt?.status !== "needs_review")
+            actions.push("deleteBackup");
+        if (!video.dismissed) actions.push("dismiss");
+        return actions;
+    }
+
+    const ACTION_LABELS: Record<RowAction, { label: string; icon: string }> = {
+        accept: { label: "Keep new file", icon: "bi-check2" },
+        redownload: { label: "Re-download", icon: "bi-cloud-download" },
+        withdraw: { label: "Withdraw", icon: "bi-x-circle" },
+        recheck: { label: "Check again", icon: "bi-search" },
+        deleteBackup: { label: "Delete kept copy", icon: "bi-trash" },
+        dismiss: { label: "Dismiss", icon: "bi-eye-slash" },
+    };
+
+    function actionLabel(video: SourceHealthVideo, action: RowAction) {
+        return action === "dismiss" && video.dismissed
+            ? { label: "Restore", icon: "bi-eye" }
+            : ACTION_LABELS[action];
+    }
+
+    function actionBusy(video: SourceHealthVideo, action: RowAction, _busy = busy): boolean {
+        switch (action) {
+            case "accept":
+            case "withdraw":
+                return _busy.has(`attempt:${video.redownload?.id}`);
+            case "redownload":
+                return _busy.has(`redownload:${video.video_id}`);
+            case "recheck":
+                return _busy.has(`recheck:${video.video_id}`);
+            case "deleteBackup":
+                return _busy.has(`backup:${video.backup_redownload_id}`);
+            default:
+                return _busy.has(`dismiss:${video.video_id}`);
+        }
+    }
+
+    function runAction(video: SourceHealthVideo, action: string) {
+        if (action === "accept") accept(video);
+        else if (action === "redownload") redownload(video);
+        else if (action === "withdraw") withdraw(video);
+        else if (action === "recheck") recheck(video);
+        else if (action === "deleteBackup") deleteBackup(video);
+        else if (action === "dismiss") setDismissed(video, !video.dismissed);
+    }
+
+    function menuItems(video: SourceHealthVideo, actions: RowAction[], _busy = busy) {
+        return actions.map((action) => ({
+            id: action,
+            ...actionLabel(video, action),
+            danger: action === "deleteBackup",
+            disabled: actionBusy(video, action, _busy),
+        }));
     }
 
     function handleVisibility() {
@@ -354,204 +437,108 @@
 </script>
 
 <div class="health-page">
-    <header class="page-heading">
-        <div>
-            <h1><i class="bi bi-heart-pulse"></i> Source health</h1>
-            <p>
-                Finds downloads that no longer play and can ask TubeArchivist to fetch them again.
-                Checking never changes a file.
-            </p>
-        </div>
-        <span class="page-heading__status" aria-live="polite">
+    <PageHeader
+        title="File health"
+        icon="bi-heart-pulse"
+        summary="Downloads that no longer play, and re-downloading them through TubeArchivist."
+        helpId="health.files"
+    >
+        <span slot="status" aria-live="polite">
             <i
                 class={sweep?.running ? "bi bi-arrow-repeat spin" : "bi bi-clock-history"}
                 aria-hidden="true"
             ></i>
             {sweepLabel}
         </span>
-    </header>
+        <svelte:fragment slot="actions">
+            <button
+                class="button"
+                type="button"
+                on:click={startSweep}
+                disabled={startingSweep || sweep?.running}
+            >
+                <i class="bi bi-search" aria-hidden="true"></i>
+                {sweep?.running ? "Checking…" : "Check all now"}
+            </button>
+        </svelte:fragment>
+        <svelte:fragment slot="help">
+            <p>
+                Every file gets a quick structure check once a day. A full decode, which reads
+                the whole file, works through the library slowly in the background and finds
+                damage the quick check cannot see. Checking never changes a file.
+            </p>
+            <p>
+                A file is marked "Will not play" only after it fails twice on the same bytes,
+                or fails a full decode. If many files fail at once it is treated as a storage
+                problem and nothing is marked.
+            </p>
+            <p>
+                Re-download asks TubeArchivist to fetch the video again. TubeSorter first checks
+                the video is still online and keeps a copy of the damaged file. The copy is
+                deleted only after the new file passes a full check.
+            </p>
+        </svelte:fragment>
+    </PageHeader>
 
-    {#if overview?.storage_problem}
-        <div class="notice notice--error health-banner" role="alert">
-            <strong><i class="bi bi-hdd-network" aria-hidden="true"></i> Source storage problem</strong>
-            <span>{overview.storage_problem.message}</span>
-            <span>
-                No video was marked as damaged. Since {formatWhen(overview.storage_problem.since)}.
-            </span>
-        </div>
-    {/if}
-    {#if settings && !settings.enabled}
-        <div class="notice notice--error" role="status">
-            Source health is turned off (SOURCE_HEALTH_ENABLED=false). Nothing is being checked
-            and re-downloads will not run.
-        </div>
-    {:else if settings && !settings.worker_running}
-        <div class="notice notice--error" role="status">
-            The health worker is not running in this process, so checks and re-downloads are
-            paused. Restart TubeSorter if this does not clear.
-        </div>
-    {/if}
-    {#if error}
-        <div class="notice notice--error" role="alert">{error}</div>
-    {/if}
-    {#if notice}
-        <div class="notice" role="status">{notice}</div>
-    {/if}
-
-    <section class="panel" aria-labelledby="health-summary-title">
-        <div class="panel-header">
-            <div>
-                <h2 class="section-title" id="health-summary-title">
-                    <i class="bi bi-clipboard2-pulse" aria-hidden="true"></i>
-                    Library
-                </h2>
-                <p class="section-description">
-                    Every file gets a quick structure check. A full decode works through the
-                    library slowly in the background.
-                </p>
-            </div>
-            <div class="health-actions">
-                <button
-                    class="button"
-                    type="button"
-                    on:click={startSweep}
-                    disabled={startingSweep || sweep?.running}
-                >
-                    <i class="bi bi-search" aria-hidden="true"></i>
-                    {sweep?.running ? "Checking…" : "Check all now"}
-                </button>
-                <button class="button" type="button" on:click={refresh} disabled={loading}>
-                    <i class="bi bi-arrow-clockwise" aria-hidden="true"></i>
-                    Refresh
-                </button>
-            </div>
-        </div>
-        <dl class="health-stats">
-            <div class:health-stats__alert={(overview?.bad ?? 0) > 0}>
-                <dt>Will not play</dt>
-                <dd>{overview?.bad ?? "–"}</dd>
-            </div>
-            <div>
-                <dt>Suspect</dt>
-                <dd>{overview?.suspect ?? "–"}</dd>
-            </div>
-            <div>
-                <dt>Minor warnings</dt>
-                <dd>{overview?.warning ?? "–"}</dd>
-            </div>
-            <div>
-                <dt>Re-downloading</dt>
-                <dd>{overview?.redownloading ?? "–"}</dd>
-            </div>
-            <div class:health-stats__alert={(overview?.needs_review ?? 0) > 0}>
-                <dt>To review</dt>
-                <dd>{overview?.needs_review ?? "–"}</dd>
-            </div>
-            <div>
-                <dt>Files tracked</dt>
-                <dd>{overview?.tracked ?? "–"}</dd>
-            </div>
-            <div>
-                <dt>Fully decoded</dt>
-                <dd>
-                    {overview ? `${overview.deep_checked} of ${overview.tracked}` : "–"}
-                </dd>
-            </div>
-            {#if (overview?.channel_check_queued ?? 0) > 0}
-                <div>
-                    <dt>Channel checks left</dt>
-                    <dd>{overview?.channel_check_queued}</dd>
+    {#if overview?.storage_problem || (settings && (!settings.enabled || !settings.worker_running)) || error}
+        <div class="health-status">
+            {#if overview?.storage_problem}
+                <div class="notice notice--error health-banner" role="alert">
+                    <strong><i class="bi bi-hdd-network" aria-hidden="true"></i> Source storage problem</strong>
+                    <span>{overview.storage_problem.message}</span>
+                    <span>
+                        No video was marked as damaged. Since {formatWhen(overview.storage_problem.since)}.
+                    </span>
                 </div>
             {/if}
-        </dl>
-    </section>
+            {#if settings && !settings.enabled}
+                <div class="notice notice--error" role="status">
+                    Source health is turned off (SOURCE_HEALTH_ENABLED=false). Nothing is being
+                    checked and re-downloads will not run.
+                </div>
+            {:else if settings && !settings.worker_running}
+                <div class="notice notice--error" role="status">
+                    The health worker is not running in this process, so checks and re-downloads
+                    are paused. Restart TubeSorter if this does not clear.
+                </div>
+            {/if}
+            {#if error}
+                <div class="notice notice--error" role="alert">{error}</div>
+            {/if}
+        </div>
+    {/if}
 
-    <section class="panel" aria-labelledby="health-settings-title">
-        <div class="panel-header">
-            <div>
-                <h2 class="section-title" id="health-settings-title">
-                    <i class="bi bi-sliders" aria-hidden="true"></i>
-                    Re-download and alerts
-                </h2>
-                <p class="section-description">
-                    {#if settings?.tubearchivist_version}
-                        TubeArchivist {settings.tubearchivist_version}.
-                    {/if}
-                    {#if settings && !settings.redownload_supported}
-                        Re-download is not available: {settings.redownload_blocked_reason}
-                    {:else if settings}
-                        Re-download is available.
-                    {/if}
-                </p>
-            </div>
-        </div>
-        <div class="health-settings">
-            <label class="health-switch">
-                <input
-                    type="checkbox"
-                    checked={settings?.auto_redownload ?? false}
-                    disabled={!settings ||
-                        savingSettings ||
-                        (!settings.redownload_supported && !settings.auto_redownload)}
-                    on:change={toggleAuto}
-                />
-                <span>
-                    <strong>Re-download damaged videos automatically</strong>
-                    <small>
-                        Only videos whose damage was confirmed twice and that are still online,
-                        at most {settings?.auto_daily_limit ?? "–"} a day. Off, each video waits
-                        for you to press Re-download.
-                    </small>
-                </span>
-            </label>
-            <div class="health-webhook">
-                <span>
-                    <strong>Alert webhook</strong>
-                    <small>
-                        {#if settings?.webhook_configured}
-                            Configured ({settings.webhook_format} format). New damaged videos and
-                            re-download results are sent there.
-                        {:else}
-                            Not configured. Set SOURCE_HEALTH_WEBHOOK_URL to get alerts outside
-                            this page.
-                        {/if}
-                    </small>
-                </span>
-                <button
-                    class="button"
-                    type="button"
-                    on:click={testWebhook}
-                    disabled={!settings?.webhook_configured || testingWebhook}
-                >
-                    <i class="bi bi-send" aria-hidden="true"></i>
-                    {testingWebhook ? "Sending…" : "Send test alert"}
-                </button>
-            </div>
-        </div>
-    </section>
+    <StatStrip
+        items={tiles}
+        selectable
+        selected={filter}
+        label="Show videos by state"
+        on:select={(event) => chooseFilter(event.detail)}
+    />
 
     <section class="panel" aria-labelledby="health-videos-title">
         <div class="panel-header">
             <div>
                 <h2 class="section-title" id="health-videos-title">
                     <i class="bi bi-film" aria-hidden="true"></i>
-                    Videos
+                    {filter === "dismissed" ? "Dismissed videos" : "Videos"}
                 </h2>
-                <p class="section-description">{total} in this view.</p>
+                <p class="section-description">
+                    {total} in this view.
+                    {#if overview}
+                        {overview.deep_checked} of {overview.tracked} files fully decoded{#if overview.channel_check_queued > 0}, {overview.channel_check_queued} channel checks left{/if}.
+                    {/if}
+                </p>
             </div>
-        </div>
-        <div class="health-filters" role="tablist" aria-label="Filter videos">
-            {#each FILTERS as option (option.id)}
-                <button
-                    type="button"
-                    role="tab"
-                    aria-selected={filter === option.id}
-                    class:active={filter === option.id}
-                    on:click={() => chooseFilter(option.id)}
-                >
-                    {option.label}
-                </button>
-            {/each}
+            <button
+                class="button-quiet"
+                type="button"
+                aria-pressed={filter === "dismissed"}
+                on:click={() => chooseFilter(filter === "dismissed" ? "attention" : "dismissed")}
+            >
+                <i class={filter === "dismissed" ? "bi bi-arrow-left" : "bi bi-eye-slash"} aria-hidden="true"></i>
+                {filter === "dismissed" ? "Back to the list" : "Show dismissed"}
+            </button>
         </div>
 
         <div class="health-channel">
@@ -626,6 +613,8 @@
             {:else}
                 {#each videos as video (video.video_id)}
                     {@const attempt = video.redownload}
+                    {@const actions = rowActions(video)}
+                    {@const main = actions[0]}
                     <article
                         class="health-row"
                         class:health-row--bad={video.state === "bad"}
@@ -667,26 +656,6 @@
                                     <dd>{video.state_reason}</dd>
                                 </div>
                             {/if}
-                            {#if video.findings.length > 1}
-                                <div>
-                                    <dt>Also</dt>
-                                    <dd>{video.findings.slice(1, 4).join(" ")}</dd>
-                                </div>
-                            {/if}
-                            <div>
-                                <dt>File</dt>
-                                <dd>
-                                    <code>{video.source_rel_path}</code>
-                                    {formatBytes(video.size_bytes)}
-                                </dd>
-                            </div>
-                            <div>
-                                <dt>Checked</dt>
-                                <dd>
-                                    Quick {formatWhen(video.quick_checked_at)} · Full
-                                    {formatWhen(video.deep_checked_at)}
-                                </dd>
-                            </div>
                             {#if attempt}
                                 <div
                                     class="health-row__attempt"
@@ -712,71 +681,48 @@
                                     <dd>A copy of the damaged file is still being kept.</dd>
                                 </div>
                             {/if}
+                            <details class="health-row__more">
+                                <summary>File and check times</summary>
+                                {#if video.findings.length > 1}
+                                    <div>
+                                        <dt>Also</dt>
+                                        <dd>{video.findings.slice(1, 4).join(" ")}</dd>
+                                    </div>
+                                {/if}
+                                <div>
+                                    <dt>File</dt>
+                                    <dd>
+                                        <code>{video.source_rel_path}</code>
+                                        {formatBytes(video.size_bytes)}
+                                    </dd>
+                                </div>
+                                <div>
+                                    <dt>Checked</dt>
+                                    <dd>
+                                        Quick {formatWhen(video.quick_checked_at)} · Full
+                                        {formatWhen(video.deep_checked_at)}
+                                    </dd>
+                                </div>
+                            </details>
                         </dl>
 
                         <div class="health-row__actions">
-                            {#if video.can_redownload}
-                                <button
-                                    class="button-primary"
-                                    type="button"
-                                    on:click={() => redownload(video)}
-                                    disabled={busy.has(`redownload:${video.video_id}`)}
-                                >
-                                    <i class="bi bi-cloud-download" aria-hidden="true"></i>
-                                    Re-download
-                                </button>
-                            {/if}
-                            {#if attempt?.status === "queued"}
-                                <button
-                                    class="button"
-                                    type="button"
-                                    on:click={() => withdraw(video)}
-                                    disabled={busy.has(`attempt:${attempt.id}`)}
-                                >
-                                    Withdraw
-                                </button>
-                            {/if}
-                            {#if attempt?.status === "needs_review"}
-                                <button
-                                    class="button"
-                                    type="button"
-                                    on:click={() => accept(video)}
-                                    disabled={busy.has(`attempt:${attempt.id}`)}
-                                >
-                                    <i class="bi bi-check2" aria-hidden="true"></i>
-                                    Keep new file
-                                </button>
-                            {/if}
-                            {#if video.backup_redownload_id && !attempt?.active && attempt?.status !== "needs_review"}
-                                <button
-                                    class="button-danger"
-                                    type="button"
-                                    on:click={() => deleteBackup(video)}
-                                    disabled={busy.has(`backup:${video.backup_redownload_id}`)}
-                                >
-                                    <i class="bi bi-trash" aria-hidden="true"></i>
-                                    Delete kept copy
-                                </button>
-                            {/if}
-                            {#if !attempt?.active}
-                                <button
-                                    class="button"
-                                    type="button"
-                                    on:click={() => recheck(video)}
-                                    disabled={busy.has(`recheck:${video.video_id}`)}
-                                >
-                                    <i class="bi bi-search" aria-hidden="true"></i>
-                                    Check again
-                                </button>
-                            {/if}
                             <button
-                                class="button-quiet"
+                                class={main === "accept" || main === "redownload"
+                                    ? "button-primary"
+                                    : "button"}
                                 type="button"
-                                on:click={() => setDismissed(video, !video.dismissed)}
-                                disabled={busy.has(`dismiss:${video.video_id}`)}
+                                on:click={() => runAction(video, main)}
+                                disabled={actionBusy(video, main, busy)}
                             >
-                                {video.dismissed ? "Restore" : "Dismiss"}
+                                <i class={`bi ${actionLabel(video, main).icon}`} aria-hidden="true"></i>
+                                {actionLabel(video, main).label}
                             </button>
+                            <RowMenu
+                                items={menuItems(video, actions.slice(1), busy)}
+                                ariaLabel={`More actions for ${video.title}`}
+                                on:select={(event) => runAction(video, event.detail)}
+                            />
                         </div>
                     </article>
                 {/each}
@@ -805,24 +751,79 @@
             </div>
         {/if}
     </section>
+
+    <Collapsible
+        id="health.settings"
+        title="Re-download and alerts"
+        icon="bi-sliders"
+        note={settings
+            ? `Automatic re-download ${settings.auto_redownload ? "on" : "off"} · alerts ${settings.webhook_configured ? "on" : "not set up"}`
+            : ""}
+    >
+        {#if settings}
+            <p class="health-settings__about">
+                {#if settings.tubearchivist_version}
+                    TubeArchivist {settings.tubearchivist_version}.
+                {/if}
+                {#if !settings.redownload_supported}
+                    Re-download is not available: {settings.redownload_blocked_reason}
+                {:else}
+                    Re-download is available.
+                {/if}
+            </p>
+        {/if}
+        <div class="health-settings">
+            <label class="health-switch">
+                <input
+                    type="checkbox"
+                    checked={settings?.auto_redownload ?? false}
+                    disabled={!settings ||
+                        savingSettings ||
+                        (!settings.redownload_supported && !settings.auto_redownload)}
+                    on:change={toggleAuto}
+                />
+                <span>
+                    <strong>Re-download damaged videos automatically</strong>
+                    <small>
+                        Only videos whose damage was confirmed twice and that are still online,
+                        at most {settings?.auto_daily_limit ?? "–"} a day. Off, each video waits
+                        for you to press Re-download.
+                    </small>
+                </span>
+            </label>
+            <div class="health-webhook">
+                <span>
+                    <strong>Alert webhook</strong>
+                    <small>
+                        {#if settings?.webhook_configured}
+                            Configured ({settings.webhook_format} format). New damaged videos and
+                            re-download results are sent there.
+                        {:else}
+                            Not configured. Set SOURCE_HEALTH_WEBHOOK_URL to get alerts outside
+                            this page.
+                        {/if}
+                    </small>
+                </span>
+                <button
+                    class="button"
+                    type="button"
+                    on:click={testWebhook}
+                    disabled={!settings?.webhook_configured || testingWebhook}
+                >
+                    <i class="bi bi-send" aria-hidden="true"></i>
+                    {testingWebhook ? "Sending…" : "Send test alert"}
+                </button>
+            </div>
+        </div>
+    </Collapsible>
 </div>
 
 <style>
     .health-page { display: grid; gap: 12px; }
-    .page-heading { display: flex; min-height: 58px; align-items: center; justify-content: space-between; gap: 16px; padding: 10px 12px; border: 1px solid var(--line-soft); background: var(--surface); }
-    .page-heading h1 { display: flex; align-items: center; gap: 8px; margin: 0; color: var(--text); font-size: 15px; font-weight: 700; }
-    .page-heading p { margin: 3px 0 0; color: var(--text-muted); font-size: 11px; }
-    .page-heading__status { display: inline-flex; align-items: center; gap: 7px; color: var(--text-muted); font-size: 11px; white-space: nowrap; }
+    .health-status { display: grid; gap: 6px; }
     .health-banner { display: grid; gap: 3px; }
     .health-banner strong { display: flex; align-items: center; gap: 7px; }
-    .health-actions { display: flex; flex-wrap: wrap; gap: 6px; }
-
-    .health-stats { display: grid; grid-template-columns: repeat(auto-fit, minmax(120px, 1fr)); gap: 1px; margin: 0; background: var(--line-soft); }
-    .health-stats div { display: grid; gap: 2px; padding: 9px 10px; background: var(--surface); }
-    .health-stats dt { color: var(--text-muted); font-size: 9px; font-weight: 700; letter-spacing: .04em; text-transform: uppercase; }
-    .health-stats dd { margin: 0; color: var(--text); font-size: 16px; font-weight: 700; }
-    .health-stats__alert dd { color: var(--danger); }
-
+    .health-settings__about { margin: 0; padding: 8px 10px; border-bottom: 1px solid var(--line-soft); color: var(--text-muted); font-size: 11px; }
     .health-settings { display: grid; gap: 1px; background: var(--line-soft); }
     .health-switch, .health-webhook { display: flex; align-items: center; gap: 12px; padding: 10px; background: var(--surface); }
     .health-switch { cursor: pointer; }
@@ -831,12 +832,6 @@
     .health-switch span, .health-webhook span { display: grid; gap: 2px; min-width: 0; }
     .health-settings strong { color: var(--text); font-size: 12px; }
     .health-settings small { color: var(--text-muted); font-size: 11px; line-height: 1.45; }
-
-    .health-filters { display: flex; flex-wrap: wrap; gap: 4px; padding: 8px 10px; border-bottom: 1px solid var(--line-soft); }
-    .health-filters button { min-height: 28px; padding: 3px 9px; border: 1px solid var(--line-soft); border-radius: 0; background: transparent; color: var(--text-soft); font: inherit; font-size: 11px; font-weight: 600; cursor: pointer; }
-    .health-filters button:hover { background: var(--surface-hover); }
-    .health-filters button.active { border-color: var(--accent); background: var(--surface-selected); color: var(--text); }
-    .health-filters button:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
 
     .health-channel { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 8px 10px; border-bottom: 1px solid var(--line-soft); }
     .health-channel label { color: var(--text-muted); font-size: 9px; font-weight: 700; letter-spacing: .04em; text-transform: uppercase; }
@@ -855,34 +850,28 @@
     .health-row__channel { color: var(--text-soft); font-size: 11px; overflow-wrap: anywhere; }
     .health-row code { color: var(--text-muted); font-size: 10px; overflow-wrap: anywhere; }
     .health-row__tags { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 3px; }
-    .tag { padding: 1px 5px; border: 1px solid var(--line); color: var(--text-soft); font-size: 9px; font-weight: 700; letter-spacing: .03em; text-transform: uppercase; }
-    .tag--warn { border-color: var(--warning); color: var(--warning); }
-    .tag--bad { border-color: var(--danger); color: #f1d3cc; }
     .health-row__facts { display: grid; gap: 4px; margin: 0; min-width: 0; }
     .health-row__facts div { display: grid; grid-template-columns: 92px minmax(0, 1fr); gap: 6px; }
     .health-row__facts dt { color: var(--text-muted); font-size: 9px; font-weight: 700; letter-spacing: .04em; text-transform: uppercase; }
     .health-row__facts dd { margin: 0; color: var(--text-soft); font-size: 11px; line-height: 1.45; overflow-wrap: anywhere; }
     .health-row__attempt--active dd strong { color: var(--accent-strong); }
     .health-row__error { display: block; color: #f0d4ce; }
-    .health-row__actions { display: flex; flex-direction: column; align-items: stretch; gap: 5px; min-width: 150px; }
+    .health-row__more { grid-column: 1 / -1; }
+    .health-row__more summary { color: var(--text-muted); cursor: pointer; font-size: 10px; }
+    .health-row__more[open] { display: grid; gap: 4px; }
+    .health-row__actions { display: flex; flex-wrap: wrap; align-items: flex-start; justify-content: flex-end; gap: 5px; min-width: 150px; }
     .health-pager { display: flex; align-items: center; justify-content: center; gap: 12px; padding: 8px 10px; border-top: 1px solid var(--line-soft); color: var(--text-muted); font-size: 11px; }
     button:disabled { cursor: not-allowed; opacity: .55; }
-    .spin { display: inline-block; animation: health-spin 1.4s linear infinite; }
-    @keyframes health-spin { to { transform: rotate(360deg); } }
-    @media (prefers-reduced-motion: reduce) { .spin { animation: none; } }
 
     @media (max-width: 900px) {
         .health-row { grid-template-columns: minmax(0, 1fr); }
         .health-row__actions { flex-direction: row; flex-wrap: wrap; min-width: 0; }
     }
     @media (max-width: 560px) {
-        .page-heading { align-items: stretch; flex-direction: column; gap: 8px; }
-        .page-heading__status { white-space: normal; }
         .health-webhook { align-items: stretch; flex-direction: column; }
         .health-row__facts div { grid-template-columns: minmax(0, 1fr); gap: 1px; }
         .health-page :global(button) { min-height: 44px; }
         .health-row__actions :global(button) { flex: 1 1 auto; }
-        .health-filters button { min-height: 44px; }
         .health-channel select { flex-basis: 100%; min-height: 44px; }
     }
 </style>

@@ -3,6 +3,7 @@
     import RecoveredChannelWorkflow from "./RecoveredChannelWorkflow.svelte";
     import SourceChannelPicker from "./SourceChannelPicker.svelte";
     import RecoveryJobs from "./RecoveryJobs.svelte";
+    import MediaPreview from "./ui/MediaPreview.svelte";
     import { fetchRecoveryJobOverview } from "../lib/recoveryJobs";
     import { subnavControl } from "../lib/subnav";
     import {
@@ -117,19 +118,9 @@
     let mobileVisibleCount = MOBILE_BATCH_SIZE;
     let mobileMediaQuery: MediaQueryList | null = null;
 
-    // Media preview state. The backend endpoint supports range requests, so the
-    // native media element can seek without downloading an entire archive file.
+    // The file being watched or listened to, if any.
     let previewItem: RecoveryItem | null = null;
-    let previewUrl = "";
-    let previewLoading = false;
-    let previewError: string | null = null;
-    let previewElement: HTMLMediaElement | null = null;
-    let previewCloseButton: HTMLButtonElement | null = null;
-    let previewReturnFocus: HTMLElement | null = null;
     let previewMode: "video" | "audio" = "video";
-    let previewRequestSequence = 0;
-    let previewAbortController: AbortController | null = null;
-    let previewDialog: HTMLElement | null = null;
 
     // Permissions state
     let permissions: any = null;
@@ -262,33 +253,8 @@
         selectedPaths = new Set();
     }
 
-    function cancelPreviewRequest() {
-        previewRequestSequence += 1;
-        previewAbortController?.abort();
-        previewAbortController = null;
-    }
-
-    function unloadPreviewMedia() {
-        if (!previewElement) return;
-        previewElement.pause();
-        previewElement.removeAttribute("src");
-        previewElement.load();
-        previewElement = null;
-    }
-
-    function closePreview(restoreFocus = true) {
-        const returnFocus = previewReturnFocus;
-        cancelPreviewRequest();
-        unloadPreviewMedia();
+    function closePreview() {
         previewItem = null;
-        previewUrl = "";
-        previewLoading = false;
-        previewError = null;
-        previewMode = "video";
-        previewReturnFocus = null;
-        if (restoreFocus && returnFocus?.isConnected) {
-            void tick().then(() => returnFocus.focus());
-        }
     }
 
     // Leaving the page with unsaved expected-duration edits asks first.
@@ -304,179 +270,21 @@
             recordError("Preview unavailable", "This item has no readable media path");
             return;
         }
-        closePreview(false);
-        previewReturnFocus =
-            document.activeElement instanceof HTMLElement
-                ? document.activeElement
-                : null;
+        previewMode = mode;
         previewItem = item;
-        if (mode === "audio") void startAudioPreview();
-        else void startVideoPreview();
-        void tick().then(() => previewCloseButton?.focus());
     }
 
-    async function startVideoPreview() {
-        const path = itemPath(previewItem);
-        if (!path) return;
-        cancelPreviewRequest();
-        unloadPreviewMedia();
-        previewMode = "video";
-        previewError = null;
-        previewLoading = true;
-        previewUrl = "";
-
-        const requestSequence = ++previewRequestSequence;
-        const controller = new AbortController();
-        previewAbortController = controller;
-        const url = `/api/recovery/preview?filepath=${encodeURIComponent(path)}`;
-        try {
-            const response = await fetch(url, {
-                method: "HEAD",
-                signal: controller.signal,
-            });
-            if (!response.ok) {
-                const statusMessages: Record<number, string> = {
-                    401: "Your session expired. Sign in again before previewing media.",
-                    403: "The server refused access to this media file.",
-                    404: "The media file no longer exists at this path.",
-                    415: "This file type is not available for browser preview.",
-                    429: "Too many previews are already open. Close one and try again.",
-                };
-                throw new Error(
-                    statusMessages[response.status] ||
-                        `The preview request failed with status ${response.status}.`,
-                );
-            }
-            if (requestSequence !== previewRequestSequence) return;
-            previewUrl = url;
-        } catch (error) {
-            if ((error as Error)?.name === "AbortError") return;
-            if (requestSequence !== previewRequestSequence) return;
-            previewLoading = false;
-            previewError = messageFrom(error);
-        } finally {
-            if (requestSequence === previewRequestSequence) {
-                previewAbortController = null;
-            }
-        }
-    }
-
-    async function startAudioPreview() {
-        const path = itemPath(previewItem);
-        if (!path) return;
-        cancelPreviewRequest();
-        unloadPreviewMedia();
-        previewMode = "audio";
-        previewError = null;
-        previewLoading = true;
-        previewUrl = "";
-
-        const requestSequence = ++previewRequestSequence;
-        const controller = new AbortController();
-        previewAbortController = controller;
-        const url = `/api/recovery/preview-audio?filepath=${encodeURIComponent(path)}`;
-        try {
-            const response = await fetch(url, {
-                method: "HEAD",
-                signal: controller.signal,
-            });
-            if (!response.ok) {
-                const statusMessages: Record<number, string> = {
-                    401: "Your session expired. Sign in again before previewing media.",
-                    403: "The server refused access to this media file.",
-                    404: "The media file no longer exists at this path.",
-                    415: "This file type cannot be inspected for audio.",
-                    422: "No readable audio track was found in this file.",
-                    429: "Another Listen only preview is active. Close it and try again.",
-                    503: "The audio compatibility service is temporarily unavailable.",
-                };
-                throw new Error(
-                    statusMessages[response.status] ||
-                        `The audio preview request failed with status ${response.status}.`,
-                );
-            }
-            if (requestSequence !== previewRequestSequence) return;
-            previewUrl = url;
-        } catch (error) {
-            if ((error as Error)?.name === "AbortError") return;
-            if (requestSequence !== previewRequestSequence) return;
-            previewLoading = false;
-            previewError = messageFrom(error);
-        } finally {
-            if (requestSequence === previewRequestSequence) {
-                previewAbortController = null;
-            }
-        }
-    }
-
-    function handlePreviewReady() {
-        previewLoading = false;
-        previewError = null;
-    }
-
-    function handlePreviewError() {
-        previewLoading = false;
-        const code = previewElement?.error?.code;
-        const messages: Record<number, string> = {
-            1: "Playback was cancelled before the file finished loading.",
-            2: "The media stream was interrupted while loading.",
-            3:
-                previewMode === "audio"
-                    ? "The audio-only preview could not be decoded. The file may not contain an audio track."
-                    : "The browser could not decode this video. Try Listen only.",
-            4:
-                previewMode === "audio"
-                    ? "The audio-only preview could not start. The server may be busy or FFmpeg may be unavailable."
-                    : "This video format is not supported by the browser. Try Listen only.",
-        };
-        previewError =
-            (code && messages[code]) ||
-            "The media could not be loaded. It may be missing or unreadable.";
-    }
-
-    // Only the preview is a dialog now; the workspace itself is the page.
-    function handleWindowKeydown(event: KeyboardEvent) {
-        if (!previewItem) return;
-        if (event.key === "Tab") {
-            trapModalFocus(event);
-            return;
-        }
-        if (event.key === "Escape") {
-            event.preventDefault();
-            closePreview();
-        }
-    }
-
-    function trapModalFocus(event: KeyboardEvent) {
-        const root = previewDialog;
-        if (!root) return;
-        const focusable = Array.from(
-            root.querySelectorAll<HTMLElement>(
-                'button:not(:disabled):not([tabindex="-1"]), input:not(:disabled):not([tabindex="-1"]), select:not(:disabled):not([tabindex="-1"]), video[controls], audio[controls], [href], [tabindex]:not([tabindex="-1"])',
-            ),
-        ).filter(
-            (element) =>
-                !element.hasAttribute("hidden") &&
-                element.getAttribute("aria-hidden") !== "true",
-        );
-        if (focusable.length === 0) {
-            event.preventDefault();
-            return;
-        }
-
-        const first = focusable[0];
-        const last = focusable[focusable.length - 1];
-        const active = document.activeElement;
-        if (!root.contains(active)) {
-            event.preventDefault();
-            (event.shiftKey ? last : first).focus();
-        } else if (event.shiftKey && active === first) {
-            event.preventDefault();
-            last.focus();
-        } else if (!event.shiftKey && active === last) {
-            event.preventDefault();
-            first.focus();
-        }
+    function previewChips(item: RecoveryItem): string[] {
+        const chips = [
+            cleanupLabels[activeTab]?.label ??
+                (activeTab === "unindexed" ? "Unindexed" : "Recovered channel"),
+        ];
+        if (item.video_id) chips.push(`ID ${item.video_id}`);
+        const sourceChannel = activeTab === "unindexed" ? sourceChannelId(item) : null;
+        if (sourceChannel) chips.push(sourceChannel);
+        else if (item.channel) chips.push(item.channel);
+        else if (activeTab === "channels" && selectedChannel) chips.push(selectedChannel);
+        return chips;
     }
 
     async function checkPermissions() {
@@ -625,8 +433,6 @@
             "change",
             handleMobileViewChange,
         );
-        cancelPreviewRequest();
-        unloadPreviewMedia();
         subnavControl.set(null);
     });
 
@@ -1020,7 +826,7 @@
     });
 </script>
 
-<svelte:window on:keydown={handleWindowKeydown} on:beforeunload={handleBeforeUnload} />
+<svelte:window on:beforeunload={handleBeforeUnload} />
 
 <div class="recovery-overlay">
     <section
@@ -1530,142 +1336,13 @@
     </section>
 
     {#if previewItem}
-        <section
-            class="preview-backdrop"
-            role="dialog"
-            aria-modal="true"
-            aria-labelledby="recovery-preview-title"
-        >
-            <div bind:this={previewDialog} class="preview-dialog">
-                <header class="preview-header">
-                    <div class="preview-heading">
-                        <div class="preview-eyebrow">
-                            <i class="bi bi-play-btn" aria-hidden="true"></i>
-                            Media preview
-                        </div>
-                        <h3
-                            id="recovery-preview-title"
-                            title={previewName(previewItem)}
-                        >
-                            {previewName(previewItem)}
-                        </h3>
-                    </div>
-                    <button
-                        bind:this={previewCloseButton}
-                        class="preview-close"
-                        on:click={() => closePreview()}
-                        aria-label="Close media preview"
-                        title="Close media preview"
-                    >
-                        <i class="bi bi-x-lg" aria-hidden="true"></i>
-                    </button>
-                </header>
-
-                <div class="preview-body">
-                    <div class="preview-context" aria-label="Media context">
-                        <span>{cleanupLabels[activeTab]?.label ?? (activeTab === "unindexed" ? "Unindexed" : "Recovered channel")}</span>
-                        {#if previewItem.video_id}
-                            <span>ID {previewItem.video_id}</span>
-                        {/if}
-                        {#if activeTab === "unindexed" && sourceChannelId(previewItem)}
-                            <span>{sourceChannelId(previewItem)}</span>
-                        {:else if previewItem.channel}
-                            <span>{previewItem.channel}</span>
-                        {:else if activeTab === "channels" && selectedChannel}
-                            <span>{selectedChannel}</span>
-                        {/if}
-                    </div>
-
-                    <div class="preview-mode-switch" role="group" aria-label="Preview mode">
-                        <button
-                            class:active={previewMode === "video"}
-                            aria-pressed={previewMode === "video"}
-                            on:click={() => void startVideoPreview()}
-                        >
-                            <i class="bi bi-play-btn" aria-hidden="true"></i>
-                            Watch
-                        </button>
-                        <button
-                            class:active={previewMode === "audio"}
-                            aria-pressed={previewMode === "audio"}
-                            on:click={() => void startAudioPreview()}
-                        >
-                            <i class="bi bi-headphones" aria-hidden="true"></i>
-                            Listen only
-                        </button>
-                    </div>
-
-                    <div class="preview-media-frame" class:audio-mode={previewMode === "audio"}>
-                        {#if previewLoading}
-                            <div class="preview-loading" aria-live="polite">
-                                <span class="preview-spinner"></span>
-                                Loading archive media…
-                            </div>
-                        {/if}
-
-                        {#if previewUrl}
-                            {#if previewMode === "audio"}
-                                <audio
-                                    bind:this={previewElement}
-                                    class="preview-audio"
-                                    src={previewUrl}
-                                    controls
-                                    preload="metadata"
-                                    on:loadedmetadata={handlePreviewReady}
-                                    on:canplay={handlePreviewReady}
-                                    on:error={handlePreviewError}
-                                >
-                                    Your browser cannot play this audio preview.
-                                </audio>
-                            {:else}
-                                <!-- svelte-ignore a11y_media_has_caption -->
-                                <video
-                                    bind:this={previewElement}
-                                    class="preview-media"
-                                    src={previewUrl}
-                                    controls
-                                    playsinline
-                                    preload="metadata"
-                                    on:loadedmetadata={handlePreviewReady}
-                                    on:canplay={handlePreviewReady}
-                                    on:error={handlePreviewError}
-                                >
-                                    Your browser cannot play this archive media.
-                                </video>
-                            {/if}
-                        {/if}
-                    </div>
-
-                    {#if previewError}
-                        <div class="preview-error" role="alert">
-                            <i class="bi bi-exclamation-triangle" aria-hidden="true"></i>
-                            <div>
-                                <strong>Preview unavailable</strong>
-                                <p>{previewError}</p>
-                            </div>
-                        </div>
-                    {:else}
-                        <p class="preview-hint">
-                            {previewMode === "audio"
-                                ? "Listen only converts the first audio track to a temporary stream for browser compatibility."
-                                : "Watch streams the original file without changing it. Use Listen only when the browser cannot decode the video."}
-                            Nothing is recovered, moved, or deleted by previewing it.
-                        </p>
-                    {/if}
-
-                    <div class="preview-path">
-                        <span>Source file</span>
-                        <code title={previewItem.path}>{previewItem.path}</code>
-                    </div>
-                </div>
-
-                <footer class="preview-footer">
-                    <button class="preview-done" on:click={() => closePreview()}>
-                        Close preview
-                    </button>
-                </footer>
-            </div>
-        </section>
+        <MediaPreview
+            path={itemPath(previewItem) ?? previewItem.path}
+            title={previewName(previewItem)}
+            chips={previewChips(previewItem)}
+            mode={previewMode}
+            on:close={closePreview}
+        />
     {/if}
 </div>
 
@@ -1709,9 +1386,7 @@
 
     .recovery-overlay button:focus-visible,
     .recovery-overlay select:focus-visible,
-    .recovery-overlay input:focus-visible,
-    .preview-media:focus-visible,
-    .preview-audio:focus-visible {
+    .recovery-overlay input:focus-visible {
         outline: 2px solid var(--text);
         outline-offset: -2px;
     }
@@ -2353,8 +2028,7 @@
         margin-left: 6px;
     }
 
-    .loading-spinner,
-    .preview-spinner {
+    .loading-spinner {
         display: inline-block;
         width: 13px;
         height: 13px;
@@ -2365,254 +2039,9 @@
         animation: recovery-spin 700ms linear infinite;
     }
 
-    .preview-backdrop {
-        position: fixed;
-        inset: 0;
-        z-index: 120;
-        display: grid;
-        padding: 12px;
-        place-items: center;
-        background: rgb(24 28 22 / 96%);
-    }
-
-    .preview-dialog {
-        display: flex;
-        width: min(900px, 100%);
-        max-height: calc(100dvh - 24px);
-        flex-direction: column;
-        overflow: hidden;
-        color: var(--text);
-        background: var(--canvas);
-        border: 1px solid var(--rule);
-    }
-
-    .preview-header {
-        display: flex;
-        min-height: 43px;
-        align-items: flex-start;
-        justify-content: space-between;
-        gap: 10px;
-        padding: 6px 7px 6px 9px;
-        background: var(--frame);
-        border-bottom: 1px solid var(--rule);
-    }
-
-    .preview-heading {
-        min-width: 0;
-    }
-
-    .preview-eyebrow {
-        display: flex;
-        align-items: center;
-        gap: 5px;
-        color: var(--muted);
-        font-size: 9px;
-        font-weight: 700;
-        text-transform: uppercase;
-    }
-
-    .preview-header h3 {
-        overflow: hidden;
-        margin: 2px 0 0;
-        color: var(--text);
-        font-size: 13px;
-        font-weight: 700;
-        text-overflow: ellipsis;
-        white-space: nowrap;
-    }
-
-    .preview-close {
-        display: grid;
-        width: 28px;
-        height: 28px;
-        flex: 0 0 auto;
-        padding: 0;
-        place-items: center;
-        color: var(--text-secondary);
-        background: var(--surface);
-        border: 1px solid var(--rule-dim);
-        cursor: pointer;
-    }
-
-    .preview-close:hover,
-    .preview-done:hover {
-        color: var(--text);
-        background: var(--row-hover);
-        border-color: var(--rule);
-    }
-
-    .preview-body {
-        min-height: 0;
-        overflow-y: auto;
-        padding: 7px;
-    }
-
-    .preview-context {
-        display: flex;
-        overflow-x: auto;
-        margin-bottom: 6px;
-        white-space: nowrap;
-    }
-
-    .preview-context span {
-        padding: 3px 7px;
-        color: var(--text-secondary);
-        background: var(--surface);
-        border: 1px solid var(--rule-dim);
-        border-right: 0;
-        font-size: 9px;
-        font-weight: 700;
-        text-transform: uppercase;
-    }
-
-    .preview-context span:last-child {
-        border-right: 1px solid var(--rule-dim);
-    }
-
-    .preview-mode-switch {
-        display: flex;
-        margin-bottom: 6px;
-    }
-
-    .preview-mode-switch button {
-        display: inline-flex;
-        min-height: 28px;
-        align-items: center;
-        gap: 5px;
-        padding: 4px 8px;
-        color: var(--muted);
-        background: var(--frame);
-        border: 1px solid var(--rule-dim);
-        border-right: 0;
-        cursor: pointer;
-        font-size: 10px;
-        font-weight: 700;
-    }
-
-    .preview-mode-switch button:last-child {
-        border-right: 1px solid var(--rule-dim);
-    }
-
-    .preview-mode-switch button:hover,
-    .preview-mode-switch button.active {
-        color: var(--text);
-        background: var(--selected);
-    }
-
-    .preview-mode-switch button.active {
-        border-bottom-color: var(--text);
-    }
-
-    .preview-media-frame {
-        position: relative;
-        display: grid;
-        min-height: 240px;
-        overflow: hidden;
-        place-items: center;
-        background: #0c0f0b;
-        border: 1px solid var(--rule-dim);
-    }
-
-    .preview-media {
-        display: block;
-        width: 100%;
-        min-height: 240px;
-        max-height: 56dvh;
-        background: #0c0f0b;
-    }
-
-    .preview-media-frame.audio-mode {
-        min-height: 92px;
-    }
-
-    .preview-audio {
-        width: min(620px, calc(100% - 24px));
-    }
-
-    .preview-loading {
-        position: absolute;
-        z-index: 1;
-        display: flex;
-        align-items: center;
-        gap: 7px;
-        padding: 5px 7px;
-        color: var(--text);
-        background: var(--frame);
-        border: 1px solid var(--rule);
-        font-size: 11px;
-        pointer-events: none;
-    }
-
-    .preview-hint {
-        margin: 6px 0 0;
-        color: var(--muted);
-        font-size: 10px;
-    }
-
-    .preview-error {
-        display: flex;
-        gap: 7px;
-        margin-top: 6px;
-        padding: 6px 7px;
-        color: var(--danger-text);
-        background: var(--danger-surface);
-        border: 1px solid var(--danger-rule);
-        font-size: 11px;
-    }
-
-    .preview-error p {
-        margin: 1px 0 0;
-        color: #dbbdb4;
-    }
-
-    .preview-path {
-        display: grid;
-        grid-template-columns: auto minmax(0, 1fr);
-        align-items: baseline;
-        gap: 7px;
-        margin-top: 6px;
-        padding: 4px 6px;
-        color: var(--muted);
-        background: var(--surface);
-        border: 1px solid var(--rule-dim);
-        font-size: 9px;
-        text-transform: uppercase;
-    }
-
-    .preview-path code {
-        overflow: hidden;
-        color: var(--text-secondary);
-        font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
-        font-size: 10px;
-        text-overflow: ellipsis;
-        text-transform: none;
-        white-space: nowrap;
-    }
-
-    .preview-footer {
-        display: flex;
-        justify-content: flex-end;
-        padding: 6px 7px;
-        background: var(--frame);
-        border-top: 1px solid var(--rule);
-    }
-
-    .preview-done {
-        min-height: 28px;
-        padding: 4px 9px;
-        color: var(--text);
-        background: var(--row);
-        border: 1px solid var(--rule);
-        font-size: 11px;
-        font-weight: 700;
-        cursor: pointer;
-    }
-
     .recovery-workspace,
-    .preview-body,
     .table-shell,
-    .recovery-tabs,
-    .preview-context {
+    .recovery-tabs {
         scrollbar-color: var(--rule) var(--frame);
         scrollbar-width: thin;
     }
@@ -2697,22 +2126,16 @@
 
         .button,
         .icon-button,
-        .row-action,
-        .preview-close,
-        .preview-done,
-        .preview-mode-switch button {
+        .row-action {
             min-height: 44px;
         }
 
         .button,
-        .row-action,
-        .preview-done,
-        .preview-mode-switch button {
+        .row-action {
             font-size: 13px;
         }
 
-        .icon-button,
-        .preview-close {
+        .icon-button {
             width: 44px;
             height: 44px;
         }
@@ -2999,71 +2422,6 @@
             font-size: 11px;
             font-weight: 400;
         }
-
-        .preview-backdrop {
-            padding: 0;
-        }
-
-        .preview-dialog {
-            width: 100%;
-            height: 100dvh;
-            max-height: none;
-            border: 0;
-        }
-
-        .preview-header {
-            min-height: 56px;
-            padding-top: max(6px, env(safe-area-inset-top));
-            padding-right: max(7px, env(safe-area-inset-right));
-            padding-left: max(9px, env(safe-area-inset-left));
-        }
-
-        .preview-body {
-            flex: 1;
-            padding-right: max(7px, env(safe-area-inset-right));
-            padding-left: max(7px, env(safe-area-inset-left));
-        }
-
-        .preview-media-frame,
-        .preview-media {
-            min-height: 180px;
-        }
-
-        .preview-media-frame.audio-mode {
-            min-height: 92px;
-        }
-
-        .preview-media {
-            max-height: 48dvh;
-        }
-
-        .preview-mode-switch button {
-            flex: 1;
-            justify-content: center;
-        }
-
-        .preview-path {
-            grid-template-columns: 1fr;
-            gap: 2px;
-        }
-
-        .preview-path code {
-            overflow: visible;
-            text-overflow: clip;
-            overflow-wrap: anywhere;
-            white-space: normal;
-            user-select: all;
-        }
-
-        .preview-footer {
-            padding-right: max(7px, env(safe-area-inset-right));
-            padding-bottom: max(6px, env(safe-area-inset-bottom));
-            padding-left: max(7px, env(safe-area-inset-left));
-        }
-
-        .preview-done {
-            width: 100%;
-        }
     }
 
     @media (max-width: 430px) {
@@ -3093,8 +2451,7 @@
     }
 
     @media (prefers-reduced-motion: reduce) {
-        .loading-spinner,
-        .preview-spinner {
+        .loading-spinner {
             animation-duration: 1.8s;
         }
     }

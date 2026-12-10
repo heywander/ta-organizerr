@@ -3,6 +3,7 @@ import "../styles/global.css";
 import JobsIndicator from "../components/JobsIndicator.svelte";
 import SourceHealthIndicator from "../components/SourceHealthIndicator.svelte";
 import SubNav from "../components/ui/SubNav.svelte";
+import Toasts from "../components/ui/Toasts.svelte";
 import { NAV_AREAS, locate } from "../lib/nav";
 
 interface Props {
@@ -109,6 +110,8 @@ const { area: currentArea, tab: currentTab } = locate(path);
             <main class="app-main">
                 <slot />
             </main>
+
+            {!isAuthPage && <Toasts client:load />}
 
         </div>
 
