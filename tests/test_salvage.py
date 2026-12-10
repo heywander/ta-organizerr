@@ -219,6 +219,77 @@ class SalvageBackendTests(unittest.TestCase):
             self.assertIn(second_status, {409, 429})
             self.assertTrue(error)
 
+    def test_background_diagnosis_yields_to_operator_jobs(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            first_path = root / "abcdefghijk.mp4"
+            second_path = root / "lmnopqrstuv.mp4"
+            first_path.write_bytes(b"media")
+            second_path.write_bytes(b"other")
+            with (
+                patch.object(salvage, "MEDIA_ROOTS", (root,)),
+                patch.object(salvage, "SALVAGE_DIR", root / "salvage"),
+                patch.object(threading.Thread, "start"),
+            ):
+                _job, error, status = salvage.start_job(
+                    str(first_path), "remux", background=True
+                )
+                self.assertEqual(status, 400)
+                self.assertIn("background", error)
+
+                background, _, status = salvage.start_job(
+                    str(first_path), "diagnose", background=True
+                )
+                self.assertEqual(status, 202)
+                self.assertTrue(background["background"])
+                self.assertEqual(salvage.list_jobs(), [])
+                self.assertEqual(len(salvage.list_jobs(include_background=True)), 1)
+                self.assertEqual(salvage.active_job_count(), 1)
+                self.assertFalse(salvage.discard_job(background["id"]))
+
+                # A second background check waits for the first.
+                _job, _error, status = salvage.start_job(
+                    str(second_path), "diagnose", background=True
+                )
+                self.assertEqual(status, 429)
+
+                # An operator's job is not held up, and cancels the check.
+                with patch.object(salvage, "_preempt_background_jobs",
+                                  wraps=salvage._preempt_background_jobs) as preempt:
+                    operator, _, status = salvage.start_job(str(second_path), "diagnose")
+                preempt.assert_called_once()
+                self.assertEqual(status, 202)
+                self.assertFalse(operator["background"])
+                self.assertTrue(salvage._runtimes[background["id"]].cancel.is_set())
+                self.assertTrue(salvage.get_job(background["id"])["cancel_requested"])
+
+                salvage._run_job(background["id"])
+                self.assertEqual(salvage.get_job(background["id"])["status"], "cancelled")
+                self.assertTrue(salvage.discard_job(background["id"]))
+                self.assertIsNone(salvage.get_job(background["id"]))
+            # Background checks never reach the operator audit trail.
+            audit = root / "salvage" / "actions.jsonl"
+            lines = audit.read_text(encoding="utf-8").splitlines() if audit.exists() else []
+            self.assertTrue(lines)
+            self.assertTrue(all(background["id"] not in line for line in lines))
+
+    def test_finished_background_jobs_leave_history_before_operator_jobs(self) -> None:
+        with salvage._jobs_lock:
+            for index in range(salvage._MAX_JOB_HISTORY + 2):
+                job_id = f"job{index:03d}"
+                salvage._jobs[job_id] = {
+                    "id": job_id,
+                    "status": "completed",
+                    "created_at": f"2030-01-01T00:00:{index:02d}",
+                    # The two newest are background checks.
+                    "background": index >= salvage._MAX_JOB_HISTORY,
+                }
+            salvage._trim_history_locked()
+            remaining = set(salvage._jobs)
+        self.assertEqual(len(remaining), salvage._MAX_JOB_HISTORY)
+        self.assertIn("job000", remaining)
+        self.assertNotIn(f"job{salvage._MAX_JOB_HISTORY:03d}", remaining)
+
     def test_active_job_reserves_inode_and_requested_symlink_until_cleanup(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)

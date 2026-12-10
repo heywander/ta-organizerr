@@ -287,6 +287,9 @@ def _update_job(job_id: str, **values: Any) -> None:
 
 
 def _audit(event: str, job: dict[str, Any], **details: Any) -> None:
+    if job.get("background"):
+        # Routine background health checks would bury operator actions.
+        return
     record = {
         "timestamp": _now(),
         "event": event,
@@ -350,15 +353,67 @@ def _trim_history_locked() -> None:
         job for job in _jobs.values()
         if job["status"] in {"completed", "failed", "cancelled"}
     ]
-    terminal.sort(key=lambda item: item["created_at"])
+    # Finished background checks go first so they never push an operator's
+    # own job out of the visible history.
+    terminal.sort(key=lambda item: (not item.get("background"), item["created_at"]))
     for job in terminal[: max(0, len(_jobs) - _MAX_JOB_HISTORY)]:
         _jobs.pop(job["id"], None)
 
 
-def list_jobs() -> list[dict[str, Any]]:
+def list_jobs(*, include_background: bool = False) -> list[dict[str, Any]]:
     with _jobs_lock:
         jobs = sorted(_jobs.values(), key=lambda item: item["created_at"], reverse=True)
-        return [_public_job(job) for job in jobs]
+        return [
+            _public_job(job)
+            for job in jobs
+            if include_background or not job.get("background")
+        ]
+
+
+def active_job_count() -> int:
+    """Queued or running jobs of every kind, background checks included."""
+    with _jobs_lock:
+        return sum(
+            1 for job in _jobs.values() if job["status"] in {"queued", "running"}
+        )
+
+
+def discard_job(job_id: str) -> bool:
+    """Forget one finished job. Live jobs are left alone."""
+    with _jobs_lock:
+        job = _jobs.get(job_id)
+        if job is None or job["status"] not in {"completed", "failed", "cancelled"}:
+            return False
+        _jobs.pop(job_id, None)
+        return True
+
+
+def _preempt_background_jobs(wait_seconds: float = 5.0) -> None:
+    """Cancel background checks so an operator's job never waits behind one."""
+    with _jobs_lock:
+        pending = [
+            job_id
+            for job_id, job in _jobs.items()
+            if job.get("background") and job["status"] in {"queued", "running"}
+        ]
+        processes = []
+        for job_id in pending:
+            _jobs[job_id]["cancel_requested"] = True
+            runtime = _runtimes.get(job_id)
+            if runtime is not None:
+                runtime.cancel.set()
+                if runtime.process is not None:
+                    processes.append(runtime.process)
+    for process in processes:
+        _terminate_process(process)
+    if not pending:
+        return
+    deadline = time.monotonic() + max(0.0, wait_seconds)
+    while time.monotonic() < deadline:
+        with _jobs_lock:
+            if not any(job_id in _runtimes for job_id in pending):
+                return
+        time.sleep(0.05)
 
 
 def get_job(job_id: str) -> dict[str, Any] | None:
@@ -380,10 +435,20 @@ def start_job(
     candidate_path: object = None,
     expected_duration_seconds: float | None = None,
     expected_source_sha256: str | None = None,
+    background: bool = False,
 ) -> tuple[dict[str, Any] | None, str | None, int]:
-    """Validate, reserve, and start a bounded background job."""
+    """Validate, reserve, and start a bounded job on a worker thread.
+
+    ``background`` marks a low-priority diagnosis started by the application
+    itself. It waits for every other job, is cancelled as soon as an operator
+    starts one, and stays out of the job list and the audit trail.
+    """
     if mode not in {"diagnose", "remux", "reencode"}:
         return None, "mode must be diagnose, remux, or reencode", 400
+    if background and mode != "diagnose":
+        return None, "Only diagnosis can run in the background", 400
+    if not background:
+        _preempt_background_jobs()
     opened: list[OpenedMedia] = []
     try:
         opened.append(_open_media(source_path))
@@ -419,7 +484,10 @@ def start_job(
 
         with _jobs_lock:
             active_count = sum(
-                1 for job in _jobs.values() if job["status"] in {"queued", "running"}
+                1
+                for job in _jobs.values()
+                if job["status"] in {"queued", "running"}
+                and (background or not job.get("background"))
             )
             if active_count >= MAX_CONCURRENT_SALVAGE_JOBS:
                 for media in opened:
@@ -470,6 +538,7 @@ def start_job(
                 "warnings": [],
                 "result": None,
                 "error": None,
+                "background": bool(background),
             }
             runtime = JobRuntime(opened, reservation=reservation)
             _jobs[job_id] = job

@@ -11,6 +11,7 @@ from __future__ import annotations
 import os
 import threading
 
+from . import source_health
 from .app import create_app
 from .scheduler import scheduler_loop
 
@@ -18,5 +19,10 @@ from .scheduler import scheduler_loop
 app = create_app()
 
 
-if os.getenv("DISABLE_SCHEDULER", "false").lower() != "true":
+_scheduler_enabled = os.getenv("DISABLE_SCHEDULER", "false").lower() != "true"
+if _scheduler_enabled:
     threading.Thread(target=scheduler_loop, daemon=True).start()
+
+# The health worker always runs so a re-download started by hand advances.
+# Its automatic sweeps and background decodes follow the scheduler switch.
+source_health.start_worker(detect=_scheduler_enabled)

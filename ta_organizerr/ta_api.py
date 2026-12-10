@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import re
+import time
 
 import requests
 
@@ -125,3 +126,169 @@ def fetch_all_metadata() -> dict[str, dict]:
 
     log(f"✅ Metadata fetch complete. Found {len(video_map)} videos.")
     return video_map
+
+
+# --------------------------------------------------------------------------
+# Re-download support
+#
+# Everything above is read-only. The calls below are the only ones that ask
+# TubeArchivist to do something, and only one thing: download a video it has
+# already indexed again. TubeArchivist writes the new file over the old one at
+# the same path, and only after the new download succeeded. Nothing here ever
+# deletes a video from TubeArchivist.
+# --------------------------------------------------------------------------
+
+_REQUEST_TIMEOUT = (10, 30)
+# ``force`` re-downloads exist from v0.5.6, but only v0.5.10 and later keep
+# watched state and playlist links when they replace an indexed video.
+MIN_REDOWNLOAD_VERSION = (0, 5, 10)
+_VERSION_RE = re.compile(r"v?(\d+)\.(\d+)\.(\d+)")
+_VIDEO_ID_RE = re.compile(r"^[A-Za-z0-9_-]{11}$")
+_SUPPORT_CACHE_SECONDS = 600.0
+_OUTAGE_CACHE_SECONDS = 60.0
+_support_cache: tuple[float, tuple[bool, str | None, str | None]] | None = None
+
+
+class TaApiError(RuntimeError):
+    """A TubeArchivist request failed or returned something unexpected."""
+
+
+def _require_video_id(video_id: str) -> str:
+    if not isinstance(video_id, str) or _VIDEO_ID_RE.fullmatch(video_id) is None:
+        raise TaApiError("Not an exact 11-character video ID")
+    return video_id
+
+
+def _call(method: str, path: str, *, expect_json: bool = True, **kwargs):
+    """Send one request; return ``(status_code, parsed_json_or_None)``."""
+    url = f"{API_URL}{path}"
+    sender = getattr(requests, method)
+    try:
+        response = sender(url, headers=HEADERS, timeout=_REQUEST_TIMEOUT, **kwargs)
+    except requests.RequestException as exc:
+        raise TaApiError(f"TubeArchivist request failed: {exc.__class__.__name__}") from exc
+    status = int(getattr(response, "status_code", 0) or 0)
+    if status == 404:
+        return status, None
+    if status in {401, 403}:
+        raise TaApiError(
+            "TubeArchivist rejected the API token; re-downloads need an admin token"
+        )
+    if status >= 400 or status == 0:
+        raise TaApiError(f"TubeArchivist answered with HTTP {status}")
+    if not expect_json or status == 204:
+        return status, None
+    try:
+        return status, response.json()
+    except ValueError as exc:
+        raise TaApiError("TubeArchivist returned a response that is not JSON") from exc
+
+
+def parse_version(value: object) -> tuple[int, int, int] | None:
+    if not isinstance(value, str):
+        return None
+    match = _VERSION_RE.search(value)
+    if match is None:
+        return None
+    return int(match.group(1)), int(match.group(2)), int(match.group(3))
+
+
+def get_version() -> tuple[tuple[int, int, int] | None, str | None]:
+    """Return TubeArchivist's parsed version and the raw string it reported."""
+    _status, payload = _call("get", "/ping/")
+    raw = payload.get("version") if isinstance(payload, dict) else None
+    return parse_version(raw), raw if isinstance(raw, str) else None
+
+
+def redownload_support(*, refresh: bool = False) -> tuple[bool, str | None, str | None]:
+    """Return ``(supported, reason_when_not, version_text)``; cached briefly."""
+    global _support_cache
+    now = time.monotonic()
+    if not refresh and _support_cache is not None:
+        cached_at, cached = _support_cache
+        if now - cached_at < _SUPPORT_CACHE_SECONDS:
+            return cached
+    if not HEADERS:
+        result: tuple[bool, str | None, str | None] = (
+            False, "API_TOKEN is not set, so TubeArchivist cannot be asked to re-download", None,
+        )
+    else:
+        try:
+            version, raw = get_version()
+        except TaApiError as exc:
+            # Remember an outage only briefly so callers neither hammer a
+            # server that is down nor keep reporting it down once it is back.
+            outage: tuple[bool, str | None, str | None] = (False, str(exc), None)
+            _support_cache = (now - _SUPPORT_CACHE_SECONDS + _OUTAGE_CACHE_SECONDS, outage)
+            return outage
+        if version is None:
+            result = (
+                False,
+                "TubeArchivist did not report a version, so re-download support is unknown",
+                raw,
+            )
+        elif version < MIN_REDOWNLOAD_VERSION:
+            needed = ".".join(str(part) for part in MIN_REDOWNLOAD_VERSION)
+            result = (
+                False,
+                f"TubeArchivist {raw} is older than {needed}, which re-download needs",
+                raw,
+            )
+        else:
+            result = (True, None, raw)
+    _support_cache = (now, result)
+    return result
+
+
+def reset_support_cache_for_tests() -> None:
+    global _support_cache
+    _support_cache = None
+
+
+def get_video(video_id: str) -> dict | None:
+    """Return TubeArchivist's record for one video, or ``None`` if unknown."""
+    _status, payload = _call("get", f"/video/{_require_video_id(video_id)}/")
+    if isinstance(payload, dict) and isinstance(payload.get("data"), dict):
+        payload = payload["data"]
+    return payload if isinstance(payload, dict) else None
+
+
+def request_redownload(video_id: str) -> str | None:
+    """Ask TubeArchivist to download an indexed video again; return its task ID.
+
+    ``force`` is what makes TubeArchivist accept an ID it already has.
+    Without it the request is silently skipped.
+    """
+    status, payload = _call(
+        "post",
+        "/download/",
+        params={"force": "true", "autostart": "true"},
+        json={"data": [{"youtube_id": _require_video_id(video_id), "status": "pending"}]},
+    )
+    if status == 404:
+        raise TaApiError("TubeArchivist has no download endpoint at this API_URL")
+    task_id = payload.get("task_id") if isinstance(payload, dict) else None
+    return task_id if isinstance(task_id, str) and task_id else None
+
+
+def get_download_item(video_id: str) -> dict | None:
+    """Return the download-queue entry for a video, or ``None`` once it is gone."""
+    _status, payload = _call("get", f"/download/{_require_video_id(video_id)}/")
+    if isinstance(payload, dict) and isinstance(payload.get("data"), dict):
+        payload = payload["data"]
+    return payload if isinstance(payload, dict) else None
+
+
+def get_task(task_id: str) -> dict | None:
+    if not isinstance(task_id, str) or re.fullmatch(r"[A-Za-z0-9_-]{1,128}", task_id) is None:
+        return None
+    _status, payload = _call("get", f"/task/by-id/{task_id}/")
+    return payload if isinstance(payload, dict) else None
+
+
+def delete_download_item(video_id: str) -> bool:
+    """Remove this one video's entry from TubeArchivist's download queue."""
+    status, _payload = _call(
+        "delete", f"/download/{_require_video_id(video_id)}/", expect_json=False
+    )
+    return status != 404

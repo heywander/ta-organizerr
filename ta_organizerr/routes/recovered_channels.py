@@ -61,6 +61,12 @@ def api_recovered_source_channels():
     return jsonify({"channels": recovered_channels.list_source_channels()})
 
 
+@bp.get("/jobs")
+@requires_auth
+def api_recovered_channel_job_overview():
+    return jsonify(recovered_channels.list_job_overview())
+
+
 @bp.post("/attach-plan")
 @requires_auth
 def api_recovered_channel_attach_plan():
@@ -197,6 +203,15 @@ def api_recovered_channel_inspect(case_id: str):
 @requires_auth
 def api_recovered_channel_job(case_id: str, job_id: str):
     return jsonify({"job": recovered_channels.get_job(case_id, job_id)})
+
+
+@bp.post("/<case_id>/jobs/<job_id>/move")
+@requires_auth
+def api_recovered_channel_move_job(case_id: str, job_id: str):
+    job = recovered_channels.move_queued_job(
+        case_id, job_id, _body().get("direction"), actor=_actor()
+    )
+    return jsonify({"job": job})
 
 
 @bp.post("/<case_id>/jobs/<job_id>/cancel")

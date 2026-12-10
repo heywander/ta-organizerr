@@ -1,0 +1,8 @@
+---
+import Layout from "../layouts/Layout.astro";
+import SourceHealthManager from "../components/SourceHealthManager.svelte";
+---
+
+<Layout title="Source health">
+    <SourceHealthManager client:only="svelte" />
+</Layout>

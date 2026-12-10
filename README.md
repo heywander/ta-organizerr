@@ -36,6 +36,10 @@ management, and optional FFmpeg transcoding.
 - Investigates one raw source-channel ID at a time, persists whole-channel
   decode results and human decisions, then publishes approved files as direct
   exact-ID links under an administrator-named `[Recovered]` channel.
+- Watches source downloads for files that no longer play, alerts in the app
+  and through an optional webhook, and can ask TubeArchivist to download a
+  damaged video again while keeping a copy of the old file until the new one
+  checks out.
 - Stages recovered videos and metadata into `/app/import`.
 - Can transcode media to H.264/AAC with FFmpeg, keeping the original
   filename and container so TubeArchivist's index stays valid.
@@ -125,6 +129,25 @@ AVAILABILITY_PROBE_DELAY_SECONDS=6
 AVAILABILITY_RETRY_BACKOFF_SECONDS=1
 AVAILABILITY_VIDEO_WORKERS=3
 AVAILABILITY_VIDEO_START_INTERVAL_SECONDS=1
+
+# Source health: find downloads that no longer play. See "Source health".
+SOURCE_HEALTH_ENABLED=true
+SOURCE_HEALTH_QUICK_INTERVAL_HOURS=24
+SOURCE_HEALTH_QUICK_RECHECK_DAYS=7
+SOURCE_HEALTH_PROBE_WORKERS=2
+SOURCE_HEALTH_PROBE_TIMEOUT_SECONDS=30
+SOURCE_HEALTH_SETTLE_MINUTES=60
+SOURCE_HEALTH_CONFIRM_MINUTES=60
+SOURCE_HEALTH_OUTAGE_PERCENT=10
+SOURCE_HEALTH_DEEP_PER_HOUR=4
+SOURCE_HEALTH_DEEP_WINDOW=
+SOURCE_HEALTH_DEEP_RECHECK_DAYS=180
+SOURCE_HEALTH_AUTO_REDOWNLOAD=false
+SOURCE_HEALTH_AUTO_DAILY_LIMIT=5
+SOURCE_HEALTH_UNAVAILABLE_RETRY_DAYS=7
+SOURCE_HEALTH_REDOWNLOAD_TIMEOUT_HOURS=12
+SOURCE_HEALTH_WEBHOOK_URL=
+SOURCE_HEALTH_WEBHOOK_FORMAT=json
 ```
 
 Video availability jobs first recheck the exact channel. Accessible channels
@@ -345,6 +368,21 @@ migration.
   its current root, with every link and any other file it contains, and all
   database paths follow in one transaction. A crash between the two steps is
   completed on the next start. Neither rename touches the source downloads.
+- Channel inspections are durable server jobs and run **one channel at a
+  time**. Starting an inspection while another is running adds it to a queue
+  in the order requested. **Recovery → Jobs** lists every investigation with
+  its running progress or queue position, lets you move a waiting channel up,
+  down, or to the front, remove it from the queue, stop the running one, and
+  reopen any investigation. Closing the window never stops a job. After a
+  restart, waiting jobs keep their place and resume on their own; only the
+  inspection that was actually running is marked interrupted, and reopening
+  it continues with the videos that were not finished. Link publication is
+  short and is not queued.
+- A jobs indicator in the top bar of every page shows how many inspections are
+  running and queued, and how many have finished since you last opened
+  **Recovery → Jobs**. That "finished" count is remembered per browser.
+- **Health** lists source downloads that no longer play; see
+  [Source health](#source-health) below.
 - From **Recovery → Unindexed**, choose one exact raw `UC...` channel ID and
   open **Investigate channel** to create or resume a durable review. **Inspect
   all videos** applies the same strict Media Salvage diagnosis to each real,
@@ -437,6 +475,100 @@ migration.
   stream to H.264. Ambiguous multi-primary-video inputs and probe failures are
   rejected without replacing the source. Back up irreplaceable media before
   using it.
+
+### Source health
+
+TubeSorter checks the files TubeArchivist downloaded and tells you when one no
+longer plays. Checking only reads; it never changes a source file.
+
+**How files are checked**
+
+- A **quick sweep** runs every `SOURCE_HEALTH_QUICK_INTERVAL_HOURS`. It reads
+  each file's container structure, which takes about a second per file, and
+  skips files that have not changed since they were last checked within
+  `SOURCE_HEALTH_QUICK_RECHECK_DAYS`. Files touched in the last
+  `SOURCE_HEALTH_SETTLE_MINUTES` are left alone because TubeArchivist may
+  still be writing them.
+- A **full decode** works through the library in the background, at most
+  `SOURCE_HEALTH_DEEP_PER_HOUR` files an hour and one at a time. It waits for
+  salvage jobs, channel inspections, transcodes, and repairs, and is cancelled
+  the moment you start a salvage job yourself. Set
+  `SOURCE_HEALTH_DEEP_WINDOW=01:00-07:00` to keep it to a nightly window, or
+  `SOURCE_HEALTH_DEEP_PER_HOUR=0` to turn the routine pass off. Each file is
+  decoded again after `SOURCE_HEALTH_DEEP_RECHECK_DAYS`.
+- A file is **suspect** after one failed check and marked **will not play**
+  only after a second failure at least `SOURCE_HEALTH_CONFIRM_MINUTES` later
+  on the same bytes, or after a full decode finds serious damage. Read errors
+  and timeouts never mark a file.
+- If the source folder is missing or empty, fewer than half the known files
+  are visible, or more than `SOURCE_HEALTH_OUTAGE_PERCENT` of the files
+  checked in one sweep fail, TubeSorter reports one **source storage problem**
+  and marks nothing. This keeps a missing disk from flagging the whole library.
+- Recovered-channel folders are not included. They have their own inspection.
+
+**Checking one channel**
+
+Pick a channel on the Health page to list only its videos, then press **Check
+this channel**. Every file in that channel's folder gets a quick check straight
+away, and each one that opens is queued for a full decode ahead of the routine
+pass. These decodes run back to back, one at a time, and ignore
+`SOURCE_HEALTH_DEEP_PER_HOUR` and `SOURCE_HEALTH_DEEP_WINDOW`; they still wait
+for salvage jobs, inspections, transcodes, and repairs. A large channel can take
+many hours. The page shows how many full checks are left, and **Stop channel
+check** withdraws the ones that have not run while keeping the results so far.
+A single video's **Check again** and any suspect file go ahead of a channel
+check. A channel check covers the files in the folder at that moment, apart
+from files touched in the last `SOURCE_HEALTH_SETTLE_MINUTES`.
+
+**Alerts**
+
+- The **Health** page lists every flagged video with the finding, and a badge
+  in the top bar of every page shows how many need attention.
+- Set `SOURCE_HEALTH_WEBHOOK_URL` to also receive alerts elsewhere. The default
+  `json` format posts `title`, `message`, `content`, and `text` fields, which
+  Discord, Slack, and Gotify webhooks accept. Use
+  `SOURCE_HEALTH_WEBHOOK_FORMAT=ntfy` for an ntfy topic URL. Alerts are sent
+  for newly damaged videos, storage problems, and re-download results. Several
+  at once are combined into one message. Messages never contain file paths,
+  and the URL is never logged or shown in the app. **Send test alert** on the
+  Health page checks the setup.
+
+**Re-downloading through TubeArchivist**
+
+Needs TubeArchivist 0.5.10 or newer and an admin `API_TOKEN`. Older versions
+get alerts only. **Re-download** on a flagged video does this, one video at a
+time:
+
+1. Checks with yt-dlp that the video is still online. If it is private,
+   removed, or otherwise gone, nothing else happens and the damaged file is
+   left exactly as it is.
+2. Copies the damaged file to
+   `SALVAGE_DIR/source-redownloads/<attempt>/` and verifies the copy by
+   checksum. No free space for the copy means no re-download.
+3. Asks TubeArchivist to download the video again with its own re-download
+   option. TubeArchivist writes the new file over the old one at the same
+   path, and only after its download succeeded, so library links stay valid.
+4. Waits for TubeArchivist to finish, then fully decodes the new file.
+5. Deletes the kept copy only when the new file decodes cleanly, is not
+   shorter than the original, and is not lower resolution. Otherwise the
+   attempt is **held for review** with the copy kept: choose **Keep new file**
+   to accept it. A kept copy is never restored automatically; copy it back by
+   hand if you want the old file.
+
+A failed download leaves the old file untouched and keeps the copy, which the
+next attempt reuses. Attempts survive a restart. TubeSorter never deletes a
+video from TubeArchivist.
+
+**Automatic re-download** is off by default. Turn it on from the Health page
+or with `SOURCE_HEALTH_AUTO_REDOWNLOAD=true`. It only acts on videos whose
+damage was confirmed twice, sends at most `SOURCE_HEALTH_AUTO_DAILY_LIMIT`
+requests a day, skips dismissed videos, and waits
+`SOURCE_HEALTH_UNAVAILABLE_RETRY_DAYS` before trying a video again after any
+attempt. Run one manual re-download against your own TubeArchivist before
+turning it on.
+
+With `DISABLE_SCHEDULER=true` the automatic sweeps and background decodes are
+off, but a re-download you start by hand still runs.
 
 ### Destructive operations
 

@@ -476,17 +476,18 @@ def cancel_repair(case_id: str, repair_id: str, *, actor: str) -> dict[str, Any]
     return get_repair(case_id, repair_id)
 
 
-def _prepare_dir(repair_id: str) -> Path:
+def _prepare_dir(repair_id: str, *, parent: str = "reference-repairs") -> Path:
+    """Create a private job directory under ``SALVAGE_DIR/<parent>``."""
     salvage_root_fd, salvage_root = salvage._open_salvage_root()
     directory_flags = os.O_RDONLY | getattr(os, "O_DIRECTORY", 0)
     directory_flags |= getattr(os, "O_CLOEXEC", 0) | getattr(os, "O_NOFOLLOW", 0)
     repairs_fd = job_fd = -1
     try:
         try:
-            os.mkdir("reference-repairs", mode=0o700, dir_fd=salvage_root_fd)
+            os.mkdir(parent, mode=0o700, dir_fd=salvage_root_fd)
         except FileExistsError:
             pass
-        repairs_fd = os.open("reference-repairs", directory_flags, dir_fd=salvage_root_fd)
+        repairs_fd = os.open(parent, directory_flags, dir_fd=salvage_root_fd)
         if not stat.S_ISDIR(os.fstat(repairs_fd).st_mode):
             raise ReferenceRepairError("Reference-repair root is not a directory", 500)
         try:

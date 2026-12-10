@@ -61,6 +61,12 @@ _ATTACH_PLAN_TTL_SECONDS = 15 * 60
 
 _runtime_lock = threading.RLock()
 _threads: dict[str, threading.Thread] = {}
+# Kind of each live worker. Inspections decode whole files and share a single
+# decode worker, so they run one channel at a time in queue order; link
+# publication is short and starts immediately.
+_thread_kinds: dict[str, str] = {}
+_QUEUE_ORDER = "COALESCE(queue_rank, 0), created_at, rowid"
+_RECENT_JOB_DAYS = 14
 _active_salvage_jobs: dict[str, str] = {}
 _orphan_jobs_recovered = False
 
@@ -736,7 +742,75 @@ def _job_row(row: sqlite3.Row) -> dict[str, Any]:
         "started_at": row["started_at"],
         "completed_at": row["completed_at"],
         "scope": scope,
+        "queue_position": None,
+        "queue_length": None,
     }
+
+
+def _queued_inspection_ids(conn: sqlite3.Connection) -> list[str]:
+    return [
+        row["job_id"]
+        for row in conn.execute(
+            "SELECT job_id FROM recovered_channel_jobs "
+            f"WHERE kind = 'inspect' AND status = 'queued' ORDER BY {_QUEUE_ORDER}"
+        )
+    ]
+
+
+def _job_with_queue(conn: sqlite3.Connection, row: sqlite3.Row) -> dict[str, Any]:
+    """Serialize a job and, while it waits, where it stands in the queue."""
+    job = _job_row(row)
+    if row["kind"] == "inspect" and row["status"] == "queued":
+        queued = _queued_inspection_ids(conn)
+        if row["job_id"] in queued:
+            job["queue_position"] = queued.index(row["job_id"]) + 1
+            job["queue_length"] = len(queued)
+    return job
+
+
+def _inspection_worker_alive() -> bool:
+    with _runtime_lock:
+        return any(
+            _thread_kinds.get(job_id) == "inspect"
+            for job_id in _threads
+        )
+
+
+def inspection_active() -> bool:
+    """Whether a channel inspection is running or waiting in the queue."""
+    if _inspection_worker_alive():
+        return True
+    with get_db() as conn:
+        return bool(_queued_inspection_ids(conn))
+
+
+def _dispatch_inspections(raise_for: str | None = None) -> None:
+    """Start the next queued inspection when no inspection is running.
+
+    Called after a job is queued, after a worker ends, and after startup
+    recovery. ``raise_for`` names the job whose own start failure the caller
+    must report; a failure to start any other queued job is logged and the
+    next one is tried, so one bad job cannot stall the queue.
+    """
+    while True:
+        with _runtime_lock:
+            if _inspection_worker_alive():
+                return
+            with get_db() as conn:
+                queued = _queued_inspection_ids(conn)
+            if not queued:
+                return
+            job_id = queued[0]
+            try:
+                _launch(job_id, run_inspection_job, kind="inspect")
+                return
+            except RecoveredChannelError as exc:
+                if job_id == raise_for:
+                    raise
+                log(
+                    f"❌ [RECOVERED CHANNEL] Queued inspection {job_id} could not "
+                    f"start: {exc}"
+                )
 
 
 def _recover_orphaned_jobs() -> None:
@@ -747,11 +821,20 @@ def _recover_orphaned_jobs() -> None:
         live_ids = {job_id for job_id, thread in _threads.items() if thread.is_alive()}
         with get_db() as conn:
             rows = conn.execute(
-                "SELECT job_id, case_id, kind FROM recovered_channel_jobs "
+                "SELECT job_id, case_id, kind, status, started_at "
+                "FROM recovered_channel_jobs "
                 "WHERE status IN ('queued', 'running', 'cancelling')"
             ).fetchall()
             for row in rows:
                 if row["job_id"] in live_ids:
+                    continue
+                if (
+                    row["kind"] == "inspect"
+                    and row["status"] == "queued"
+                    and row["started_at"] is None
+                ):
+                    # Never started: it is still simply waiting its turn, so
+                    # it keeps its place and resumes below.
                     continue
                 conn.execute(
                     """
@@ -781,6 +864,15 @@ def _recover_orphaned_jobs() -> None:
                 )
             conn.commit()
         _orphan_jobs_recovered = True
+    try:
+        _dispatch_inspections()
+    except Exception as exc:  # noqa: BLE001 — recovery must not block readers
+        log(f"❌ [RECOVERED CHANNEL] Could not resume the inspection queue: {exc}")
+
+
+def resume_job_queue() -> None:
+    """Startup hook: interrupt orphaned work and restart the waiting queue."""
+    _recover_orphaned_jobs()
 
 
 def _require_case(conn: sqlite3.Connection, case_id: str) -> sqlite3.Row:
@@ -1736,7 +1828,7 @@ def get_case(case_id: str) -> dict[str, Any]:
         return {
             "case": case,
             "counts": counts,
-            "active_job": _job_row(active) if active else None,
+            "active_job": _job_with_queue(conn, active) if active else None,
         }
 
 
@@ -2863,7 +2955,7 @@ def _job_cancel_requested(job_id: str) -> bool:
     return bool(row and row["cancel_requested"])
 
 
-def _launch(job_id: str, target) -> None:
+def _launch(job_id: str, target, kind: str = "organize") -> None:
     def runner() -> None:
         try:
             target(job_id)
@@ -2872,7 +2964,16 @@ def _launch(job_id: str, target) -> None:
         finally:
             with _runtime_lock:
                 _threads.pop(job_id, None)
+                _thread_kinds.pop(job_id, None)
                 _active_salvage_jobs.pop(job_id, None)
+            if kind == "inspect":
+                try:
+                    _dispatch_inspections()
+                except Exception as exc:  # noqa: BLE001 — worker boundary
+                    log(
+                        "❌ [RECOVERED CHANNEL] Could not start the next queued "
+                        f"inspection: {exc}"
+                    )
 
     thread = threading.Thread(
         target=runner,
@@ -2881,11 +2982,13 @@ def _launch(job_id: str, target) -> None:
     )
     with _runtime_lock:
         _threads[job_id] = thread
+        _thread_kinds[job_id] = kind
     try:
         thread.start()
     except Exception as exc:
         with _runtime_lock:
             _threads.pop(job_id, None)
+            _thread_kinds.pop(job_id, None)
         _persist_worker_failure(job_id, exc)
         raise RecoveredChannelError(
             f"Could not start the recovered-channel worker: {exc}", 503
@@ -2978,8 +3081,10 @@ def start_inspection(
             conn.execute(
                 """
                 INSERT INTO recovered_channel_jobs
-                    (job_id, case_id, kind, status, total, payload_json)
-                VALUES (?, ?, 'inspect', 'queued', ?, ?)
+                    (job_id, case_id, kind, status, total, payload_json, queue_rank)
+                VALUES (?, ?, 'inspect', 'queued', ?, ?,
+                        (SELECT COALESCE(MAX(queue_rank), 0) + 1
+                         FROM recovered_channel_jobs))
                 """,
                 (job_id, case_id, len(item_ids), _json({"item_ids": item_ids})),
             )
@@ -3016,7 +3121,8 @@ def start_inspection(
             ).fetchone()
         )
     if background:
-        _launch(job_id, run_inspection_job)
+        _dispatch_inspections(raise_for=job_id)
+        job = get_job(case_id, job_id)
     else:
         try:
             run_inspection_job(job_id)
@@ -3317,7 +3423,177 @@ def get_job(case_id: str, job_id: str) -> dict[str, Any]:
         ).fetchone()
         if row is None:
             raise RecoveredChannelError("Recovered channel job not found", 404)
-        return _job_row(row)
+        return _job_with_queue(conn, row)
+
+
+def _job_attention(case: sqlite3.Row, job: dict[str, Any] | None, counts: dict[str, int]) -> str:
+    """One word for what an investigation needs from the administrator."""
+    if job is not None and job["status"] in _ACTIVE_JOB_STATES:
+        return "queued" if job["status"] == "queued" else "running"
+    if job is not None and job["status"] in {"failed", "interrupted"}:
+        return "needs_restart"
+    if counts["remaining"] == 0 and counts["organized"] > 0:
+        return "published"
+    if counts["remaining_finished"] > 0:
+        return "ready_for_review"
+    if counts["remaining"] > 0:
+        return "needs_inspection"
+    return "idle"
+
+
+def list_job_overview() -> dict[str, Any]:
+    """Every investigation with its current or most recent job.
+
+    This is what lets an administrator leave the page and find the work
+    again: running and queued jobs first in queue order, then investigations
+    whose latest job finished or stopped, most recent first.
+    """
+    _recover_orphaned_jobs()
+    with get_db() as conn:
+        queued = _queued_inspection_ids(conn)
+        cases = conn.execute("SELECT * FROM recovered_channel_cases").fetchall()
+        entries: list[dict[str, Any]] = []
+        for case in cases:
+            latest = conn.execute(
+                "SELECT * FROM recovered_channel_jobs WHERE case_id = ? "
+                "ORDER BY created_at DESC, rowid DESC LIMIT 1",
+                (case["case_id"],),
+            ).fetchone()
+            counts_row = conn.execute(
+                """
+                SELECT COUNT(*) AS total,
+                       SUM(CASE WHEN inspection_status IN ('completed', 'inconclusive') THEN 1 ELSE 0 END) AS finished,
+                       SUM(CASE WHEN organized_path IS NULL THEN 1 ELSE 0 END) AS remaining,
+                       SUM(CASE WHEN organized_path IS NULL AND inspection_status IN ('completed', 'inconclusive') THEN 1 ELSE 0 END) AS remaining_finished,
+                       SUM(CASE WHEN organized_path IS NULL AND health_tier IN ('serious', 'inconclusive') THEN 1 ELSE 0 END) AS review,
+                       SUM(CASE WHEN organized_path IS NOT NULL THEN 1 ELSE 0 END) AS organized
+                FROM recovered_channel_items WHERE case_id = ?
+                """,
+                (case["case_id"],),
+            ).fetchone()
+            counts = {key: int(counts_row[key] or 0) for key in counts_row.keys()}
+            job = _job_row(latest) if latest is not None else None
+            if job is not None and job["job_id"] in queued:
+                job["queue_position"] = queued.index(job["job_id"]) + 1
+                job["queue_length"] = len(queued)
+            entries.append({
+                "case_id": case["case_id"],
+                "source_channel_id": case["source_channel_id"],
+                "target_channel_name": case["target_channel_name"],
+                "target_component": case["target_component"],
+                "case_status": case["status"],
+                "updated_at": case["updated_at"],
+                "counts": counts,
+                "job": job,
+                "attention": _job_attention(case, job, counts),
+            })
+
+    def order(entry: dict[str, Any]) -> tuple[int, int, str]:
+        job = entry["job"]
+        if job is not None and job["status"] in {"running", "cancelling"}:
+            return (0, 0, "")
+        if job is not None and job["status"] == "queued":
+            return (1, int(job["queue_position"] or 0), "")
+        return (2, 0, "")
+
+    active = sorted(
+        (entry for entry in entries if order(entry)[0] < 2), key=order
+    )
+    rest = sorted(
+        (entry for entry in entries if order(entry)[0] == 2),
+        key=lambda entry: str(
+            (entry["job"] or {}).get("completed_at") or entry["updated_at"] or ""
+        ),
+        reverse=True,
+    )
+    cutoff = datetime.now(timezone.utc).timestamp() - _RECENT_JOB_DAYS * 86400
+    finished: list[dict[str, Any]] = []
+    for entry in rest:
+        job = entry["job"]
+        if job is None or job["status"] not in _TERMINAL_JOB_STATES:
+            continue
+        completed = job.get("completed_at")
+        try:
+            stamp = datetime.fromisoformat(str(completed)).timestamp()
+        except (TypeError, ValueError):
+            continue
+        if stamp >= cutoff:
+            finished.append({
+                "job_id": job["job_id"],
+                "case_id": entry["case_id"],
+                "kind": job["kind"],
+                "status": job["status"],
+                "completed_at": completed,
+                "target_channel_name": entry["target_channel_name"],
+            })
+    return {
+        "cases": [*active, *rest],
+        "running_count": sum(1 for entry in active if order(entry)[0] == 0),
+        "queued_count": sum(1 for entry in active if order(entry)[0] == 1),
+        # Recently finished or stopped jobs. The browser remembers which of
+        # these the administrator has already seen.
+        "finished": finished,
+    }
+
+
+def move_queued_job(
+    case_id: str,
+    job_id: str,
+    direction: str,
+    actor: str | None = None,
+) -> dict[str, Any]:
+    """Reorder one waiting inspection: ``up``, ``down``, or ``top``."""
+    if direction not in {"up", "down", "top"}:
+        raise RecoveredChannelError("direction must be up, down, or top")
+    with get_db() as conn:
+        conn.execute("BEGIN IMMEDIATE")
+        _require_case(conn, case_id)
+        row = conn.execute(
+            "SELECT * FROM recovered_channel_jobs WHERE case_id = ? AND job_id = ?",
+            (case_id, job_id),
+        ).fetchone()
+        if row is None:
+            raise RecoveredChannelError("Recovered channel job not found", 404)
+        queued = _queued_inspection_ids(conn)
+        if job_id not in queued:
+            raise RecoveredChannelError(
+                "Only an inspection that is still waiting can be reordered", 409
+            )
+        index = queued.index(job_id)
+        target = {"up": index - 1, "down": index + 1, "top": 0}[direction]
+        target = max(0, min(len(queued) - 1, target))
+        if target != index:
+            queued.insert(target, queued.pop(index))
+            # Renumber the whole waiting line so ranks stay dense and ordered.
+            for rank, queued_id in enumerate(queued, start=1):
+                conn.execute(
+                    "UPDATE recovered_channel_jobs SET queue_rank = ? WHERE job_id = ?",
+                    (rank, queued_id),
+                )
+            # New jobs append after every existing rank, including finished
+            # ones, so lift the waiting line above the historical maximum.
+            floor = conn.execute(
+                "SELECT COALESCE(MAX(queue_rank), 0) AS top "
+                "FROM recovered_channel_jobs WHERE status != 'queued' OR kind != 'inspect'"
+            ).fetchone()["top"]
+            if floor:
+                conn.execute(
+                    "UPDATE recovered_channel_jobs SET queue_rank = queue_rank + ? "
+                    "WHERE kind = 'inspect' AND status = 'queued'",
+                    (int(floor),),
+                )
+            _event(
+                conn,
+                case_id,
+                "job_reordered",
+                actor=actor,
+                details={"job_id": job_id, "direction": direction, "position": target + 1},
+            )
+        conn.commit()
+        fresh = conn.execute(
+            "SELECT * FROM recovered_channel_jobs WHERE job_id = ?", (job_id,)
+        ).fetchone()
+        return _job_with_queue(conn, fresh)
 
 
 def cancel_job(
@@ -4996,4 +5272,5 @@ def reset_runtime_for_tests() -> None:
             salvage.cancel_job(child_job_id)
             _active_salvage_jobs.pop(parent_job_id, None)
         _threads.clear()
+        _thread_kinds.clear()
         _orphan_jobs_recovered = False

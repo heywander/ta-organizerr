@@ -79,6 +79,12 @@ def availability_page():
     return _send("availability/index.html")
 
 
+@bp.route("/health")
+@requires_auth
+def health_page():
+    return _send("health/index.html")
+
+
 @bp.route("/<path:path>")
 def static_assets(path):
     """Catch-all for built static files. Whitelist by extension."""

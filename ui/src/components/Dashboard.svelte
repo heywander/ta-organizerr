@@ -17,6 +17,7 @@
     let loading = true;
     let error: string | null = null;
     let showRecovery = false;
+    let recoveryInitialTab: string | null = null;
     let showHiddenManager = false;
     let requestInFlight = false;
     let refreshQueued = false;
@@ -67,6 +68,20 @@
     onMount(() => {
         fetchData();
         interval = setInterval(fetchData, 10000);
+        // The top-bar jobs indicator links here with ?recovery=<tab>.
+        const params = new URLSearchParams(window.location.search);
+        const requestedTab = params.get("recovery");
+        if (requestedTab) {
+            recoveryInitialTab = requestedTab;
+            showRecovery = true;
+            params.delete("recovery");
+            const query = params.toString();
+            window.history.replaceState(
+                null,
+                "",
+                window.location.pathname + (query ? `?${query}` : ""),
+            );
+        }
     });
 
     onDestroy(() => {
@@ -138,7 +153,13 @@
     </div>
 
     {#if showRecovery}
-        <RecoveryModal on:close={() => (showRecovery = false)} />
+        <RecoveryModal
+            initialTab={recoveryInitialTab}
+            on:close={() => {
+                showRecovery = false;
+                recoveryInitialTab = null;
+            }}
+        />
     {/if}
 
     {#if showHiddenManager}

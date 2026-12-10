@@ -127,6 +127,12 @@ def create_app(initialize_db: bool = True) -> Flask:
             recovered_channels.recover_pending_case_rename()
         except recovered_channels.RecoveredChannelError as exc:
             log(f"⚠️ Interrupted recovered-channel rename needs attention: {exc}")
+        # Queued channel inspections are durable. Resume the queue now rather
+        # than waiting for someone to open the recovery workspace.
+        try:
+            recovered_channels.resume_job_queue()
+        except Exception as exc:  # noqa: BLE001 — never block startup on the queue
+            log(f"⚠️ Could not resume the recovery inspection queue: {exc}")
         # Correct derived availability-v1 states only after any crash-left
         # folder transaction has resolved. A repair revision must never make a
         # pending designation journal appear mixed during recovery.
@@ -139,6 +145,15 @@ def create_app(initialize_db: bool = True) -> Flask:
         from .reference_repair import recover_interrupted_repairs
 
         recover_interrupted_repairs()
+
+        # A re-download asked of TubeArchivist is journaled too. Reset the
+        # steps a restart caught before anything was requested.
+        from . import source_health
+
+        try:
+            source_health.recover_interrupted()
+        except Exception as exc:  # noqa: BLE001 — never block startup on this
+            log(f"⚠️ Could not tidy interrupted source re-downloads: {exc}")
 
     app.secret_key = get_or_create_secret_key(FLASK_SECRET_KEY_ENV)
     app.config.update(
@@ -166,6 +181,7 @@ def create_app(initialize_db: bool = True) -> Flask:
     from .routes.recovered_channels import bp as recovered_channels_bp
     from .routes.reconciliation import bp as reconciliation_bp
     from .routes.salvage import bp as salvage_bp
+    from .routes.source_health import bp as source_health_bp
     from .routes.status import bp as status_bp
     from .routes.transcode import bp as transcode_bp
 
@@ -178,6 +194,7 @@ def create_app(initialize_db: bool = True) -> Flask:
     app.register_blueprint(recovered_channels_bp)
     app.register_blueprint(reconciliation_bp)
     app.register_blueprint(salvage_bp)
+    app.register_blueprint(source_health_bp)
     app.register_blueprint(channels_bp)
     app.register_blueprint(hidden_bp)
     app.register_blueprint(pages_bp)  # last — has the static catch-all

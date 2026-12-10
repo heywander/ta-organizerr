@@ -2565,6 +2565,15 @@ class RecoveredChannelJobTests(RecoveredChannelTestCase):
                 )
 
         self.assertEqual(first["status"], "queued")
+        # A job that never started simply keeps its place in the queue across
+        # a restart; only work that was actually running is interrupted.
+        with db.get_db() as connection:
+            connection.execute(
+                "UPDATE recovered_channel_jobs SET status = 'running', "
+                "started_at = CURRENT_TIMESTAMP WHERE job_id = ?",
+                (first["job_id"],),
+            )
+            connection.commit()
         recovered_channels.reset_runtime_for_tests()
         interrupted = recovered_channels.get_job(case_id, first["job_id"])
         self.assertEqual(interrupted["status"], "interrupted")

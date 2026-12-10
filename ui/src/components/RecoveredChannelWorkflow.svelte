@@ -497,7 +497,7 @@
             activeJobKind = "inspect";
             notice =
                 text(data?.message) ||
-                "Inspection queued. Each source is decoded sequentially and the results are saved to this investigation.";
+                "Inspection queued. Each source is decoded sequentially and the results are saved to this investigation. It keeps running if you leave; reopen it any time from Recovery → Jobs.";
             await moveTo("inspect");
             schedulePoll(350);
         } catch (value) {
@@ -1842,8 +1842,18 @@
                         <div class="active-work" aria-live="polite">
                             <i class="bi bi-arrow-repeat spin" aria-hidden="true"></i>
                             <div>
-                                <strong>{text(activeJob.phase || activeJob.message, "Inspection running")}</strong>
-                                <span>{Math.round(jobProgress())}% of the current background job</span>
+                                {#if jobStatus(activeJob) === "queued"}
+                                    <strong>Waiting in the inspection queue</strong>
+                                    <span>
+                                        {#if numeric(activeJob.queue_position) > 0}
+                                            Position {numeric(activeJob.queue_position)} of {numeric(activeJob.queue_length, numeric(activeJob.queue_position))}.
+                                        {/if}
+                                        One channel is inspected at a time. You can close this window; it starts on its own, and Recovery → Jobs shows its place.
+                                    </span>
+                                {:else}
+                                    <strong>{text(activeJob.phase || activeJob.message, "Inspection running")}</strong>
+                                    <span>{Math.round(jobProgress())}% of the current background job. It keeps running if you close this window.</span>
+                                {/if}
                             </div>
                         </div>
                     {:else}

@@ -225,11 +225,13 @@ def _translate_link_target(link_path: Path, raw_target: str) -> Path:
     return raw
 
 
-def _walk_real_source_files() -> list[dict[str, Any]]:
+def _walk_real_source_files(root: Path | None = None) -> list[dict[str, Any]]:
+    """List real source media files, optionally only beneath one folder."""
     files: list[dict[str, Any]] = []
-    if not SOURCE_DIR.is_dir():
+    base = SOURCE_DIR if root is None else root
+    if not SOURCE_DIR.is_dir() or os.path.islink(base) or not base.is_dir():
         return files
-    for current, dirs, names in os.walk(SOURCE_DIR, followlinks=False):
+    for current, dirs, names in os.walk(base, followlinks=False):
         current_path = Path(current)
         dirs[:] = [
             name

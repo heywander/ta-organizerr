@@ -2,15 +2,20 @@
     import { createEventDispatcher, onMount, onDestroy, tick } from "svelte";
     import RecoveredChannelWorkflow from "./RecoveredChannelWorkflow.svelte";
     import SourceChannelPicker from "./SourceChannelPicker.svelte";
+    import RecoveryJobs from "./RecoveryJobs.svelte";
+    import { fetchRecoveryJobOverview } from "../lib/recoveryJobs";
     import {
         normalizeRecoveredChannelInvestigation,
         type RecoveredChannelInvestigation,
     } from "../lib/recoveredChannel";
     const dispatch = createEventDispatcher();
 
+    export let initialTab: string | null = null;
+
     type RecoveryTab =
         | "unindexed"
         | "rebuild"
+        | "jobs"
         | "rescue"
         | "redundant"
         | "lost"
@@ -19,6 +24,7 @@
     const recoveryTabs: RecoveryTab[] = [
         "unindexed",
         "rebuild",
+        "jobs",
         "rescue",
         "redundant",
         "lost",
@@ -36,7 +42,17 @@
     const MOBILE_BATCH_SIZE = 60;
     const MAX_DELETE_BATCH = 500;
 
-    let activeTab: RecoveryTab = "unindexed";
+    // Tabs that work on channel investigations rather than on a file scan.
+    const investigationTabs: RecoveryTab[] = ["rebuild", "jobs"];
+    const tabLabels: Partial<Record<RecoveryTab, string>> = {
+        rebuild: "Rebuild channels",
+        jobs: "Jobs",
+    };
+
+    let activeTab: RecoveryTab = recoveryTabs.includes(initialTab as RecoveryTab)
+        ? (initialTab as RecoveryTab)
+        : "unindexed";
+    let activeJobCount = 0;
     let scanning = false;
     let status = "idle";
     let results: Record<string, RecoveryItem[]> = emptyResults();
@@ -799,10 +815,12 @@
         recoveredChannelWorkflowDirty = false;
         selectedPaths = new Set();
         void fetchSavedRecoveredCases();
-        if (activeTab !== "rebuild" && event.detail.changed && !recoveredInventoryRefreshRequested)
+        if (!investigationTabs.includes(activeTab) && event.detail.changed && !recoveredInventoryRefreshRequested)
             void startScan();
         void tick().then(() => {
-            if (activeTab === "rebuild")
+            if (activeTab === "jobs")
+                document.getElementById("recovery-tab-jobs")?.focus();
+            else if (activeTab === "rebuild")
                 document.getElementById("rebuild-source-channel")?.focus();
             else if (investigateChannelButton && !investigateChannelButton.disabled)
                 investigateChannelButton.focus();
@@ -813,7 +831,7 @@
     function handleRecoveredChannelOrganized() {
         recoveredInventoryRefreshRequested = true;
         void fetchSavedRecoveredCases();
-        if (activeTab !== "rebuild") void startScan();
+        if (!investigationTabs.includes(activeTab)) void startScan();
     }
 
     function handleRecoveredChannelDirty(
@@ -922,6 +940,11 @@
         mobileMediaQuery.addEventListener("change", handleMobileViewChange);
         fetchChannels();
         void fetchSavedRecoveredCases();
+        void fetchRecoveryJobOverview()
+            .then((overview) => {
+                activeJobCount = overview.running_count + overview.queued_count;
+            })
+            .catch(() => {});
         checkPermissions();
         void tick().then(() => recoveryCloseButton?.focus());
     });
@@ -988,7 +1011,7 @@
         {/if}
 
         {#if !recoveredChannelWorkflowId}
-        {#if activeTab !== "rebuild"}
+        {#if !investigationTabs.includes(activeTab)}
         <div class="recovery-toolbar">
             <div class="toolbar-actions">
                 <button
@@ -1047,8 +1070,12 @@
                     on:click={() => selectRecoveryTab(tab)}
                     on:keydown={(event) => handleTabKeydown(event, tab)}
                 >
-                    {tab === "rebuild" ? "Rebuild channels" : tab}
-                    {#if tab !== 'channels' && tab !== 'rebuild'}
+                    {tabLabels[tab] || tab}
+                    {#if tab === "jobs"}
+                        {#if activeJobCount > 0}
+                            <span class="tab-count" title="Running and queued jobs">{activeJobCount}</span>
+                        {/if}
+                    {:else if tab !== 'channels' && tab !== 'rebuild'}
                         <span class="tab-count">{results[tab]?.length || 0}</span>
                     {/if}
                 </button>
@@ -1068,7 +1095,7 @@
                 <RecoveredChannelWorkflow
                     sourceChannelId={recoveredChannelWorkflowId}
                     sourceItems={visibleItems}
-                    backLabel={activeTab === "rebuild" ? "Back to channel folders" : "Back to Unindexed"}
+                    backLabel={activeTab === "jobs" ? "Back to jobs" : activeTab === "rebuild" ? "Back to channel folders" : "Back to Unindexed"}
                     on:exit={handleRecoveredChannelExit}
                     on:organized={handleRecoveredChannelOrganized}
                     on:dirtychange={handleRecoveredChannelDirty}
@@ -1076,6 +1103,11 @@
                 />
             {:else if activeTab === "rebuild"}
                 <SourceChannelPicker on:select={(event) => beginRecoveredChannelWorkflow(event.detail.channelId)} />
+            {:else if activeTab === "jobs"}
+                <RecoveryJobs
+                    on:open={(event) => beginRecoveredChannelWorkflow(event.detail.channelId)}
+                    on:counts={(event) => (activeJobCount = event.detail.running + event.detail.queued)}
+                />
             {:else if activeTab === "channels"}
                 <div class="channel-view">
                     <div class="channel-selector">

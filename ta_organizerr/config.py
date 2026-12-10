@@ -148,6 +148,82 @@ AVAILABILITY_VIDEO_START_INTERVAL_SECONDS = _nonnegative_float(
     "AVAILABILITY_VIDEO_START_INTERVAL_SECONDS", 1.0
 )
 
+def _bool_env(name: str, default: bool) -> bool:
+    raw_value = os.getenv(name)
+    if raw_value is None or not raw_value.strip():
+        return default
+    value = raw_value.strip().lower()
+    if value in {"1", "true", "yes", "on"}:
+        return True
+    if value in {"0", "false", "no", "off"}:
+        return False
+    raise ValueError(f"{name} must be true or false, got {raw_value!r}")
+
+
+def _daily_window(name: str) -> tuple[int, int] | None:
+    """Parse ``HH:MM-HH:MM`` into start/end minutes of the local day."""
+    raw_value = os.getenv(name, "").strip()
+    if not raw_value:
+        return None
+    try:
+        start_text, end_text = raw_value.split("-", 1)
+        minutes: list[int] = []
+        for text in (start_text, end_text):
+            hours_text, minutes_text = text.strip().split(":", 1)
+            hours, mins = int(hours_text), int(minutes_text)
+            if not (0 <= hours <= 23 and 0 <= mins <= 59):
+                raise ValueError
+            minutes.append(hours * 60 + mins)
+    except ValueError:
+        raise ValueError(
+            f"{name} must look like 01:00-07:00, got {raw_value!r}"
+        ) from None
+    if minutes[0] == minutes[1]:
+        return None
+    return minutes[0], minutes[1]
+
+
+def _webhook_format() -> str:
+    raw_value = os.getenv("SOURCE_HEALTH_WEBHOOK_FORMAT", "json").strip().lower() or "json"
+    if raw_value not in {"json", "ntfy"}:
+        raise ValueError(
+            f"SOURCE_HEALTH_WEBHOOK_FORMAT must be json or ntfy, got {raw_value!r}"
+        )
+    return raw_value
+
+
+# Source health: find TubeArchivist downloads that no longer play, alert, and
+# (optionally) ask TubeArchivist to download them again. Detection never
+# writes to the source folder; a re-download keeps a verified copy of the
+# damaged file until its replacement has passed a full decode.
+SOURCE_HEALTH_ENABLED = _bool_env("SOURCE_HEALTH_ENABLED", True)
+SOURCE_HEALTH_QUICK_INTERVAL_HOURS = _positive_int("SOURCE_HEALTH_QUICK_INTERVAL_HOURS", 24)
+SOURCE_HEALTH_QUICK_RECHECK_DAYS = _nonnegative_int("SOURCE_HEALTH_QUICK_RECHECK_DAYS", 7)
+SOURCE_HEALTH_PROBE_WORKERS = min(8, _positive_int("SOURCE_HEALTH_PROBE_WORKERS", 2))
+SOURCE_HEALTH_PROBE_TIMEOUT_SECONDS = min(
+    60, _positive_int("SOURCE_HEALTH_PROBE_TIMEOUT_SECONDS", 30)
+)
+SOURCE_HEALTH_SETTLE_MINUTES = _nonnegative_int("SOURCE_HEALTH_SETTLE_MINUTES", 60)
+SOURCE_HEALTH_CONFIRM_MINUTES = _nonnegative_int("SOURCE_HEALTH_CONFIRM_MINUTES", 60)
+SOURCE_HEALTH_OUTAGE_PERCENT = min(
+    100, _positive_int("SOURCE_HEALTH_OUTAGE_PERCENT", 10)
+)
+SOURCE_HEALTH_DEEP_PER_HOUR = _nonnegative_int("SOURCE_HEALTH_DEEP_PER_HOUR", 4)
+SOURCE_HEALTH_DEEP_WINDOW = _daily_window("SOURCE_HEALTH_DEEP_WINDOW")
+SOURCE_HEALTH_DEEP_RECHECK_DAYS = _positive_int("SOURCE_HEALTH_DEEP_RECHECK_DAYS", 180)
+SOURCE_HEALTH_AUTO_REDOWNLOAD = _bool_env("SOURCE_HEALTH_AUTO_REDOWNLOAD", False)
+SOURCE_HEALTH_AUTO_DAILY_LIMIT = _nonnegative_int("SOURCE_HEALTH_AUTO_DAILY_LIMIT", 5)
+SOURCE_HEALTH_UNAVAILABLE_RETRY_DAYS = _positive_int(
+    "SOURCE_HEALTH_UNAVAILABLE_RETRY_DAYS", 7
+)
+SOURCE_HEALTH_REDOWNLOAD_TIMEOUT_HOURS = _positive_int(
+    "SOURCE_HEALTH_REDOWNLOAD_TIMEOUT_HOURS", 12
+)
+# Optional outbound alert. The URL often carries a secret token, so it is
+# never logged and never returned by the API.
+SOURCE_HEALTH_WEBHOOK_URL = os.getenv("SOURCE_HEALTH_WEBHOOK_URL", "").strip()
+SOURCE_HEALTH_WEBHOOK_FORMAT = _webhook_format()
+
 HEADERS = {"Authorization": f"Token {API_TOKEN}"} if API_TOKEN else {}
 
 # Static folder shipped by the Astro build — resolved relative to repo root,

@@ -25,6 +25,7 @@ class _AppFactory(unittest.TestCase):
             patch("ta_organizerr.availability_designation.recover_pending_designations", return_value=[]),
             patch("ta_organizerr.availability.reclassify_legacy_channel_observations", return_value=None),
             patch("ta_organizerr.reference_repair.recover_interrupted_repairs", return_value=None),
+            patch("ta_organizerr.source_health.recover_interrupted", return_value=None),
             patch("ta_organizerr.app.ALLOWED_IPS", []),
         ]
         for p in self._patches:

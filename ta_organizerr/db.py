@@ -250,7 +250,8 @@ CREATE TABLE IF NOT EXISTS recovered_channel_jobs (
     error TEXT,
     created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
     started_at TIMESTAMP,
-    completed_at TIMESTAMP
+    completed_at TIMESTAMP,
+    queue_rank INTEGER
 );
 CREATE INDEX IF NOT EXISTS idx_recovered_jobs_case
     ON recovered_channel_jobs(case_id, created_at);
@@ -321,6 +322,82 @@ CREATE TABLE IF NOT EXISTS recovered_media_repair_tokens (
     expires_at REAL NOT NULL,
     consumed_at TIMESTAMP
 );
+CREATE TABLE IF NOT EXISTS source_health (
+    video_id TEXT PRIMARY KEY,
+    channel_dir TEXT,
+    source_rel_path TEXT NOT NULL,
+    device INTEGER,
+    inode INTEGER,
+    size_bytes INTEGER,
+    mtime_ns INTEGER,
+    state TEXT NOT NULL DEFAULT 'unchecked',
+    state_reason TEXT,
+    state_changed_at TIMESTAMP,
+    quick_status TEXT,
+    quick_detail TEXT,
+    quick_checked_at TIMESTAMP,
+    quick_fail_count INTEGER NOT NULL DEFAULT 0,
+    quick_first_failed_at TIMESTAMP,
+    deep_status TEXT,
+    deep_checked_at TIMESTAMP,
+    deep_requested_at TIMESTAMP,
+    deep_batch TEXT,
+    deep_not_before TIMESTAMP,
+    confirmed INTEGER NOT NULL DEFAULT 0,
+    sha256 TEXT,
+    findings_json TEXT,
+    declared_duration REAL,
+    expected_duration REAL,
+    video_height INTEGER,
+    last_seen_at TIMESTAMP,
+    dismissed_at TIMESTAMP,
+    updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+);
+CREATE INDEX IF NOT EXISTS idx_source_health_state
+    ON source_health(state, dismissed_at);
+CREATE INDEX IF NOT EXISTS idx_source_health_deep
+    ON source_health(deep_requested_at, deep_checked_at);
+CREATE TABLE IF NOT EXISTS source_redownloads (
+    redownload_id TEXT PRIMARY KEY,
+    video_id TEXT NOT NULL,
+    status TEXT NOT NULL,
+    trigger TEXT NOT NULL,
+    actor TEXT,
+    availability_state TEXT,
+    availability_reason TEXT,
+    ta_task_id TEXT,
+    queue_seen INTEGER NOT NULL DEFAULT 0,
+    ta_message TEXT,
+    backup_path TEXT,
+    backup_sha256 TEXT,
+    old_fingerprint_json TEXT,
+    old_duration REAL,
+    old_height INTEGER,
+    new_sha256 TEXT,
+    attempts INTEGER NOT NULL DEFAULT 0,
+    not_before TIMESTAMP,
+    error TEXT,
+    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+    requested_at TIMESTAMP,
+    updated_at TIMESTAMP,
+    completed_at TIMESTAMP
+);
+CREATE INDEX IF NOT EXISTS idx_source_redownloads_video
+    ON source_redownloads(video_id, created_at);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_source_redownloads_active
+    ON source_redownloads(video_id)
+    WHERE status IN ('queued', 'probing', 'backing_up', 'requesting', 'downloading', 'verifying');
+CREATE TABLE IF NOT EXISTS source_health_events (
+    event_id INTEGER PRIMARY KEY AUTOINCREMENT,
+    video_id TEXT,
+    kind TEXT NOT NULL,
+    details_json TEXT,
+    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+    notified_at TIMESTAMP,
+    notify_attempts INTEGER NOT NULL DEFAULT 0
+);
+CREATE INDEX IF NOT EXISTS idx_source_health_events_pending
+    ON source_health_events(notified_at, event_id);
 """
 
 _MIGRATIONS = [
@@ -335,6 +412,8 @@ _MIGRATIONS = [
     "ALTER TABLE videos ADD COLUMN video_codec TEXT",
     "ALTER TABLE videos ADD COLUMN audio_codec TEXT",
     "ALTER TABLE channel_identities ADD COLUMN storage_name TEXT",
+    "ALTER TABLE recovered_channel_jobs ADD COLUMN queue_rank INTEGER",
+    "ALTER TABLE source_health ADD COLUMN deep_batch TEXT",
 ]
 
 
