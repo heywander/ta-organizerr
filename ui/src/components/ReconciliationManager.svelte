@@ -1,5 +1,10 @@
 <script lang="ts">
-    import { onDestroy, onMount, tick } from "svelte";
+    import { onDestroy, onMount } from "svelte";
+    import { notify } from "../lib/notify";
+    import MediaPreview from "./ui/MediaPreview.svelte";
+    import PageHeader from "./ui/PageHeader.svelte";
+    import RowMenu from "./ui/RowMenu.svelte";
+    import StatStrip from "./ui/StatStrip.svelte";
 
     type Candidate = {
         path: string;
@@ -49,46 +54,89 @@
         label: string;
         icon: string;
         tone: string;
+        /** Colour of the entry's status tag. */
+        tag: "" | "tag--good" | "tag--warn" | "tag--bad";
+        /** Colour of the tile's count when it is above zero. */
+        alert: "" | "danger" | "warning";
     };
 
     const statuses: StatusDefinition[] = [
-        { key: "healthy", label: "Healthy", icon: "bi-check-circle", tone: "healthy" },
+        {
+            key: "healthy",
+            label: "Healthy",
+            icon: "bi-check-circle",
+            tone: "healthy",
+            tag: "tag--good",
+            alert: "",
+        },
         {
             key: "repair_available",
             label: "Repair available",
             icon: "bi-link-45deg",
             tone: "repair",
+            tag: "",
+            alert: "warning",
         },
         {
             key: "multiple_matches",
             label: "Manual review",
             icon: "bi-signpost-split",
             tone: "review",
+            tag: "tag--warn",
+            alert: "warning",
         },
         {
             key: "invalid_media",
             label: "Invalid / corrupt",
             icon: "bi-file-earmark-x",
             tone: "invalid",
+            tag: "tag--warn",
+            alert: "warning",
         },
         {
             key: "real_file",
             label: "Real file in link path",
             icon: "bi-file-earmark-play",
             tone: "real-file",
+            tag: "",
+            alert: "warning",
         },
         {
             key: "truly_missing",
             label: "Truly missing",
             icon: "bi-question-octagon",
             tone: "missing",
+            tag: "tag--bad",
+            alert: "danger",
+        },
+    ];
+
+    // In the order they are offered: the first allowed one is the entry's
+    // main button, the rest go in its "More" menu.
+    const entryActionList = [
+        { id: "repair", label: "Repair Link", icon: "bi-link-45deg", danger: false },
+        {
+            id: "adopt",
+            label: "Adopt Existing Real File",
+            icon: "bi-file-earmark-check",
+            danger: false,
+        },
+        {
+            id: "remove_broken_link",
+            label: "Remove Broken Link",
+            icon: "bi-link-45deg",
+            danger: true,
+        },
+        {
+            id: "forget_record",
+            label: "Forget Stale Record",
+            icon: "bi-database-x",
+            danger: true,
         },
     ];
 
     let loading = true;
     let loadError: string | null = null;
-    let actionError: string | null = null;
-    let successMessage: string | null = null;
     let inventoryStatus = "idle";
     let generatedAt = "";
     let scanToken = "";
@@ -108,17 +156,6 @@
 
     let previewTarget: Candidate | null = null;
     let previewEntry: ReconciliationEntry | null = null;
-    let previewMode: "video" | "audio" = "video";
-    let previewUrl = "";
-    let previewLoading = false;
-    let previewError: string | null = null;
-    let previewElement: HTMLMediaElement | null = null;
-    let previewDialog: HTMLElement | null = null;
-    let previewCloseButton: HTMLButtonElement | null = null;
-    let previewReturnFocus: HTMLElement | null = null;
-    let previewAbortController: AbortController | null = null;
-    let previewSequence = 0;
-    let previousBodyOverflow = "";
 
     function normalizeCandidate(raw: any): Candidate {
         return {
@@ -203,6 +240,14 @@
 
     function messageFrom(error: unknown): string {
         return error instanceof Error ? error.message : String(error);
+    }
+
+    function reportSuccess(detail: string) {
+        notify(`Inventory refreshed. ${detail}`, { tone: "success" });
+    }
+
+    function reportFailure(detail: string) {
+        notify(`Action failed. ${detail}`, { tone: "error" });
     }
 
     async function readResponse(response: Response): Promise<any> {
@@ -404,7 +449,7 @@
         const delay = scanElapsedSeconds < 30 ? 1000 : 2000;
         inventoryPollTimer = setTimeout(() => {
             inventoryPollTimer = null;
-            void loadInventory(true, true);
+            void loadInventory(true);
         }, delay);
     }
 
@@ -422,15 +467,11 @@
         return true;
     }
 
-    async function loadInventory(preserveMessage = false, isPoll = false) {
+    async function loadInventory(isPoll = false) {
         if (!isPoll) clearInventoryPoll();
         loading = true;
         startElapsedClock();
-        if (!isPoll) {
-            loadError = null;
-            actionError = null;
-            if (!preserveMessage) successMessage = null;
-        }
+        if (!isPoll) loadError = null;
         let stillScanning = false;
         const controller = new AbortController();
         inventoryAbortController = controller;
@@ -458,7 +499,7 @@
             scanProgress = {};
             loadError = null;
             if (pendingRescanMessage) {
-                successMessage = "The filesystem inventory was rebuilt from current paths.";
+                reportSuccess("The filesystem inventory was rebuilt from current paths.");
                 pendingRescanMessage = false;
             }
         } catch (error) {
@@ -488,8 +529,6 @@
         loading = true;
         startElapsedClock();
         loadError = null;
-        actionError = null;
-        successMessage = null;
         pendingRescanMessage = true;
         let stillScanning = false;
         const controller = new AbortController();
@@ -521,7 +560,7 @@
             applyInventory(data);
             scanProgress = {};
             pendingRescanMessage = false;
-            successMessage = "The filesystem inventory was rebuilt from current paths.";
+            reportSuccess("The filesystem inventory was rebuilt from current paths.");
         } catch (error) {
             if ((error as Error)?.name === "AbortError") return;
             loadError = messageFrom(error);
@@ -537,10 +576,14 @@
         }
     }
 
-    function statusCount(status: string): number {
-        const direct = summary?.[status];
-        const nested = summary?.statuses?.[status];
-        const byStatus = summary?.by_status?.[status];
+    function statusCount(
+        status: string,
+        counts: Record<string, any>,
+        list: ReconciliationEntry[],
+    ): number {
+        const direct = counts?.[status];
+        const nested = counts?.statuses?.[status];
+        const byStatus = counts?.by_status?.[status];
         const value =
             typeof direct === "number"
                 ? direct
@@ -548,9 +591,13 @@
                   ? nested
                   : byStatus;
         if (typeof value === "number") return value;
-        return entries.filter(
+        return list.filter(
             (entry) => canonicalStatus(entry.status) === status,
         ).length;
+    }
+
+    function chooseStatus(key: string) {
+        statusFilter = statusFilter === key ? "all" : key;
     }
 
     function inventoryMetric(...keys: string[]): number | null {
@@ -642,6 +689,10 @@
         });
     }
 
+    function entryActions(entry: ReconciliationEntry) {
+        return entryActionList.filter((action) => actionAllowed(entry, action.id));
+    }
+
     function confirmAction(
         action: string,
         entry: ReconciliationEntry,
@@ -671,7 +722,7 @@
     async function runAction(action: string, entry: ReconciliationEntry) {
         const candidate = selectedCandidate(entry);
         if (action === "repair" && !candidate) {
-            actionError = "Select one valid exact-ID candidate before repairing the link.";
+            reportFailure("Select one valid exact-ID candidate before repairing the link.");
             return;
         }
         if (
@@ -679,7 +730,7 @@
             candidate &&
             !candidateIsUsable(candidate, entry)
         ) {
-            actionError = "Automatic repair is limited to valid, non-empty exact-ID matches.";
+            reportFailure("Automatic repair is limited to valid, non-empty exact-ID matches.");
             return;
         }
         if (!confirmAction(action, entry, candidate)) return;
@@ -691,8 +742,6 @@
             forget_record: "/api/reconciliation/forget-stale-record",
         };
         busyEntryKey = entryKey(entry);
-        actionError = null;
-        successMessage = null;
         try {
             const response = await fetch(endpoints[action], {
                 method: "POST",
@@ -725,157 +774,29 @@
             } else if (data.inventory || Array.isArray(data.entries)) {
                 applyInventory(data);
             } else {
-                await loadInventory(true);
+                await loadInventory();
                 if (loadError) throw new Error(loadError);
             }
-            successMessage =
+            reportSuccess(
                 data.message ||
-                "Action completed and was recorded. The inventory has been rescanned.";
+                    "Action completed and was recorded. The inventory has been rescanned.",
+            );
         } catch (error) {
-            actionError = messageFrom(error);
+            reportFailure(messageFrom(error));
         } finally {
             busyEntryKey = null;
         }
     }
 
-    function stopPreviewRequest() {
-        previewSequence += 1;
-        previewAbortController?.abort();
-        previewAbortController = null;
-    }
-
-    function unloadPreview() {
-        if (!previewElement) return;
-        previewElement.pause();
-        previewElement.removeAttribute("src");
-        previewElement.load();
-        previewElement = null;
-    }
-
-    function closePreview(restoreFocus = true) {
-        const returnFocus = previewReturnFocus;
-        stopPreviewRequest();
-        unloadPreview();
-        previewTarget = null;
-        previewEntry = null;
-        previewUrl = "";
-        previewError = null;
-        previewLoading = false;
-        previewMode = "video";
-        previewReturnFocus = null;
-        document.body.style.overflow = previousBodyOverflow;
-        if (restoreFocus && returnFocus?.isConnected) {
-            void tick().then(() => returnFocus.focus());
-        }
-    }
-
     function openPreview(entry: ReconciliationEntry, candidate: Candidate) {
         if (!candidateCanPreview(candidate, entry)) return;
-        previewReturnFocus =
-            document.activeElement instanceof HTMLElement
-                ? document.activeElement
-                : null;
-        previousBodyOverflow = document.body.style.overflow;
-        document.body.style.overflow = "hidden";
         previewEntry = entry;
         previewTarget = candidate;
-        void startPreview("video");
-        void tick().then(() => previewCloseButton?.focus());
     }
 
-    async function startPreview(mode: "video" | "audio") {
-        if (!previewTarget?.path) return;
-        stopPreviewRequest();
-        unloadPreview();
-        previewMode = mode;
-        previewUrl = "";
-        previewError = null;
-        previewLoading = true;
-
-        const sequence = ++previewSequence;
-        const controller = new AbortController();
-        previewAbortController = controller;
-        const endpoint =
-            mode === "audio"
-                ? "/api/recovery/preview-audio"
-                : "/api/recovery/preview";
-        const url = `${endpoint}?filepath=${encodeURIComponent(previewTarget.path)}`;
-        try {
-            const response = await fetch(url, {
-                method: "HEAD",
-                signal: controller.signal,
-            });
-            if (!response.ok) {
-                const messages: Record<number, string> = {
-                    401: "Your session expired. Sign in again before previewing media.",
-                    403: "The server refused access to this candidate file.",
-                    404: "The candidate file no longer exists.",
-                    415: "This media type is not available for preview.",
-                    422: "No readable audio stream was found.",
-                    429: "The preview service is busy. Close another preview and try again.",
-                    503: "The audio preview service is temporarily unavailable.",
-                };
-                throw new Error(
-                    messages[response.status] ||
-                        `Preview request failed with status ${response.status}.`,
-                );
-            }
-            if (sequence !== previewSequence) return;
-            previewUrl = url;
-        } catch (error) {
-            if ((error as Error)?.name === "AbortError") return;
-            if (sequence !== previewSequence) return;
-            previewLoading = false;
-            previewError = messageFrom(error);
-        } finally {
-            if (sequence === previewSequence) previewAbortController = null;
-        }
-    }
-
-    function handleMediaReady() {
-        previewLoading = false;
-        previewError = null;
-    }
-
-    function handleMediaError() {
-        previewLoading = false;
-        previewError =
-            previewMode === "audio"
-                ? "The audio stream could not be played. The candidate may not contain compatible audio."
-                : "The browser could not play this video. Try Listen only to inspect its audio track.";
-    }
-
-    function trapPreviewFocus(event: KeyboardEvent) {
-        if (!previewDialog) return;
-        const focusable = Array.from(
-            previewDialog.querySelectorAll<HTMLElement>(
-                'button:not(:disabled), video[controls], audio[controls], [href], [tabindex]:not([tabindex="-1"])',
-            ),
-        );
-        if (!focusable.length) return;
-        const first = focusable[0];
-        const last = focusable[focusable.length - 1];
-        const active = document.activeElement;
-        if (!previewDialog.contains(active)) {
-            event.preventDefault();
-            (event.shiftKey ? last : first).focus();
-        } else if (event.shiftKey && active === first) {
-            event.preventDefault();
-            last.focus();
-        } else if (!event.shiftKey && active === last) {
-            event.preventDefault();
-            first.focus();
-        }
-    }
-
-    function handleWindowKeydown(event: KeyboardEvent) {
-        if (!previewTarget) return;
-        if (event.key === "Escape") {
-            event.preventDefault();
-            closePreview();
-        } else if (event.key === "Tab") {
-            trapPreviewFocus(event);
-        }
+    function closePreview() {
+        previewTarget = null;
+        previewEntry = null;
     }
 
     onMount(() => {
@@ -887,9 +808,6 @@
         stopElapsedClock();
         inventoryAbortController?.abort();
         inventoryAbortController = null;
-        stopPreviewRequest();
-        unloadPreview();
-        if (previewTarget) document.body.style.overflow = previousBodyOverflow;
     });
 
     $: normalizedQuery = query.trim().toLowerCase();
@@ -914,126 +832,115 @@
         ].some((value) => String(value || "").toLowerCase().includes(normalizedQuery));
     });
 
-    $: inventoryMetrics = [
+    $: inventoryTiles = [
         {
+            id: "records",
             label: "Database records",
             value: inventoryMetric("tracked_database_entries", "tracked_records", "database_entries"),
         },
         {
+            id: "links",
             label: "Target / Hidden links",
             value: inventoryMetric("symlinks", "target_hidden_symlinks", "link_entries"),
         },
         {
+            id: "sources",
             label: "Source files",
             value: inventoryMetric("source_files", "real_source_files"),
         },
         {
+            id: "unindexed",
             label: "Unindexed files",
             value: inventoryMetric("unindexed", "unindexed_files"),
         },
-    ].filter((metric) => metric.value !== null);
-</script>
+    ].filter(
+        (metric): metric is { id: string; label: string; value: number } =>
+            metric.value !== null,
+    );
 
-<svelte:window on:keydown={handleWindowKeydown} />
+    // The status tiles are also the filter for the list below them.
+    $: statusTiles = statuses.map((item) => {
+        const count = statusCount(item.key, summary, entries);
+        return {
+            id: item.key,
+            label: item.label,
+            value: count,
+            tone: count > 0 ? item.alert : ("" as const),
+        };
+    });
+</script>
 
 <div
     class="reconciliation-page"
     aria-hidden={previewTarget ? "true" : undefined}
     inert={previewTarget !== null}
 >
-    <header class="page-heading">
-        <div>
-            <h1><i class="bi bi-link-45deg" aria-hidden="true"></i> Link Reconciliation</h1>
-            <p>Compare tracked records, organized links, source media, and exact-ID unindexed files.</p>
-        </div>
-        <div class="heading-actions">
-            <span class="page-heading__status">
-                <i class:spin={loading} class="bi {loading ? "bi-arrow-clockwise" : "bi-clock-history"}" aria-hidden="true"></i>
-                {loading
-                    ? `${phaseLabel()} · ${formatElapsed(scanElapsedSeconds)}`
-                    : formatGeneratedAt(generatedAt)}
-            </span>
+    <PageHeader
+        title="Links"
+        icon="bi-link-45deg"
+        summary="Compares the library's links with the files they should point to."
+        helpId="health.links"
+    >
+        <span slot="status">
+            <i class:spin={loading} class="bi {loading ? "bi-arrow-clockwise" : "bi-clock-history"}" aria-hidden="true"></i>
+            {loading
+                ? `${phaseLabel()} · ${formatElapsed(scanElapsedSeconds)}`
+                : formatGeneratedAt(generatedAt)}
+        </span>
+        <svelte:fragment slot="actions">
             <button class="button" on:click={rescanInventory} disabled={loading || busyEntryKey !== null}>
                 <i class:spin={loading} class="bi bi-arrow-clockwise" aria-hidden="true"></i>
                 {loading ? "Scanning…" : "Rescan"}
             </button>
-        </div>
-    </header>
+        </svelte:fragment>
+        <svelte:fragment slot="help">
+            <p>
+                A link is only repaired from a file with the exact same video ID. A similar
+                file name is not enough: those files are listed for manual review only. A
+                valid file with the exact ID that is not in the database yet counts as
+                recoverable, not missing.
+            </p>
+            <p>
+                Every action checks the paths first, is written to the log, and is followed
+                by a new scan.
+            </p>
+        </svelte:fragment>
+    </PageHeader>
 
-    <div class="rule-notice" role="note">
-        <i class="bi bi-shield-check" aria-hidden="true"></i>
-        <div>
-            <strong>Exact video IDs are the repair boundary.</strong>
-            <span>Filename resemblance is for manual review only. A valid exact-ID unindexed file is recoverable, not missing.</span>
-        </div>
-    </div>
-
-    {#if loadError}
-        <div class="notice notice--error status-message" role="alert">
-            <span>
-                <strong>Inventory unavailable.</strong> {loadError}
-                {#if entries.length > 0} The previous snapshot is read-only until a scan succeeds.{/if}
-            </span>
-            <button class="button" on:click={rescanInventory}>Try again</button>
-        </div>
-    {/if}
-
-    {#if actionError}
-        <div class="notice notice--error status-message" role="alert">
-            <span><strong>Action failed.</strong> {actionError}</span>
-            <button class="button-quiet" on:click={() => (actionError = null)} aria-label="Dismiss action error">
-                <i class="bi bi-x-lg" aria-hidden="true"></i>
-            </button>
-        </div>
-    {/if}
-
-    {#if successMessage}
-        <div class="notice success-message status-message" role="status">
-            <span><strong>Inventory refreshed.</strong> {successMessage}</span>
-            <button class="button-quiet" on:click={() => (successMessage = null)} aria-label="Dismiss success message">
-                <i class="bi bi-x-lg" aria-hidden="true"></i>
-            </button>
-        </div>
-    {/if}
-
-    {#if loading && entries.length > 0}
-        <div class="notice scan-message status-message" role="status" aria-live="polite">
-            <span>
-                <strong>{phaseLabel()}.</strong>
-                {scanProgress.detail || "The last completed inventory is shown read-only while the refresh runs."}
-            </span>
-            <span class="scan-message__elapsed">{formatElapsed(scanElapsedSeconds)}</span>
-        </div>
-    {/if}
-
-    {#if inventoryMetrics.length > 0}
-        <section class="inventory-strip" aria-label="Inventory sources">
-            {#each inventoryMetrics as metric}
-                <div>
-                    <strong>{metric.value}</strong>
-                    <span>{metric.label}</span>
+    {#if loadError || (loading && entries.length > 0)}
+        <div class="links-status">
+            {#if loadError}
+                <div class="notice notice--error status-message" role="alert">
+                    <span>
+                        <strong>Inventory unavailable.</strong> {loadError}
+                        {#if entries.length > 0} The previous snapshot is read-only until a scan succeeds.{/if}
+                    </span>
+                    <button class="button" on:click={rescanInventory}>Try again</button>
                 </div>
-            {/each}
-        </section>
+            {/if}
+            {#if loading && entries.length > 0}
+                <div class="notice scan-message status-message" role="status" aria-live="polite">
+                    <span>
+                        <strong>{phaseLabel()}.</strong>
+                        {scanProgress.detail || "The last completed inventory is shown read-only while the refresh runs."}
+                    </span>
+                    <span class="scan-message__elapsed">{formatElapsed(scanElapsedSeconds)}</span>
+                </div>
+            {/if}
+        </div>
     {/if}
 
-    <section class="summary-grid" aria-label="Reconciliation status summary">
-        {#each statuses as item}
-            <button
-                class="summary-card summary-card--{item.tone}"
-                class:selected={statusFilter === item.key}
-                aria-pressed={statusFilter === item.key}
-                on:click={() =>
-                    (statusFilter = statusFilter === item.key ? "all" : item.key)}
-            >
-                <i class="bi {item.icon}" aria-hidden="true"></i>
-                <span>
-                    <strong>{statusCount(item.key)}</strong>
-                    <small>{item.label}</small>
-                </span>
-            </button>
-        {/each}
-    </section>
+    {#if inventoryTiles.length > 0}
+        <StatStrip items={inventoryTiles} label="Inventory sources" />
+    {/if}
+
+    <StatStrip
+        items={statusTiles}
+        selectable
+        selected={statusFilter}
+        label="Show entries by status"
+        on:select={(event) => chooseStatus(event.detail)}
+    />
 
     <section class="panel inventory-panel" aria-labelledby="inventory-title">
         <div class="panel-header inventory-header">
@@ -1043,26 +950,15 @@
                     {filteredEntries.length} of {entries.length} entries · {inventoryStatus}
                 </p>
             </div>
-            <div class="filters">
-                <label class="search-field">
-                    <span class="sr-only">Search reconciliation inventory</span>
-                    <i class="bi bi-search" aria-hidden="true"></i>
-                    <input bind:value={query} type="search" placeholder="ID, title, channel, or path" />
-                </label>
-                <label>
-                    <span class="sr-only">Filter by status</span>
-                    <select bind:value={statusFilter} aria-label="Filter inventory by status">
-                        <option value="all">All statuses</option>
-                        {#each statuses as item}
-                            <option value={item.key}>{item.label}</option>
-                        {/each}
-                    </select>
-                </label>
-            </div>
+            <label class="search-field">
+                <span class="sr-only">Search reconciliation inventory</span>
+                <i class="bi bi-search" aria-hidden="true"></i>
+                <input bind:value={query} type="search" placeholder="ID, title, channel, or path" />
+            </label>
         </div>
 
         {#if loading && entries.length === 0}
-            <div class="loading-state" role="status">
+            <div class="empty-state" role="status">
                 <i class="bi bi-arrow-clockwise spin" aria-hidden="true"></i>
                 <strong>{phaseLabel()}…</strong>
                 <span>
@@ -1097,6 +993,7 @@
                     {@const currentCandidate = selectedCandidate(entry)}
                     {@const entryBusy = busyEntryKey === entryKey(entry)}
                     {@const mutationsBusy = busyEntryKey !== null || loading || !scanToken}
+                    {@const actions = entryActions(entry)}
                     <article class="entry-card entry-card--{statusDefinition?.tone || "unknown"}">
                         <header class="entry-heading">
                             <div class="entry-title">
@@ -1111,7 +1008,7 @@
                                     </div>
                                 </div>
                             </div>
-                            <span class="status-badge status-badge--{statusDefinition?.tone || "unknown"}">
+                            <span class="tag {statusDefinition?.tag || ""}">
                                 {entry.status_label || statusDefinition?.label || entry.status}
                             </span>
                         </header>
@@ -1189,54 +1086,27 @@
                             </section>
                         {/if}
 
-                        {#if (entry.allowed_actions || []).length > 0}
+                        {#if actions.length > 0}
+                            {@const main = actions[0]}
                             <footer class="entry-actions">
-                                <span class="action-note">
-                                    <i class="bi bi-journal-text" aria-hidden="true"></i>
-                                    Every action is path-validated, logged, and followed by a rescan.
-                                </span>
-                                <div class="action-buttons">
-                                    {#if actionAllowed(entry, "repair")}
-                                        <button
-                                            class="button-primary"
-                                            on:click={() => runAction("repair", entry)}
-                                            disabled={mutationsBusy || !currentCandidate}
-                                        >
-                                            <i class="bi bi-link-45deg" aria-hidden="true"></i>
-                                            {entryBusy ? "Working…" : "Repair Link"}
-                                        </button>
-                                    {/if}
-                                    {#if actionAllowed(entry, "adopt")}
-                                        <button
-                                            class="button-primary"
-                                            on:click={() => runAction("adopt", entry)}
-                                            disabled={mutationsBusy}
-                                        >
-                                            <i class="bi bi-file-earmark-check" aria-hidden="true"></i>
-                                            {entryBusy ? "Working…" : "Adopt Existing Real File"}
-                                        </button>
-                                    {/if}
-                                    {#if actionAllowed(entry, "remove_broken_link")}
-                                        <button
-                                            class="button-danger"
-                                            on:click={() => runAction("remove_broken_link", entry)}
-                                            disabled={mutationsBusy}
-                                        >
-                                            <i class="bi bi-link-45deg" aria-hidden="true"></i>
-                                            {entryBusy ? "Working…" : "Remove Broken Link"}
-                                        </button>
-                                    {/if}
-                                    {#if actionAllowed(entry, "forget_record")}
-                                        <button
-                                            class="button-danger"
-                                            on:click={() => runAction("forget_record", entry)}
-                                            disabled={mutationsBusy}
-                                        >
-                                            <i class="bi bi-database-x" aria-hidden="true"></i>
-                                            {entryBusy ? "Working…" : "Forget Stale Record"}
-                                        </button>
-                                    {/if}
-                                </div>
+                                <button
+                                    class={main.danger ? "button-danger" : "button-primary"}
+                                    on:click={() => runAction(main.id, entry)}
+                                    disabled={mutationsBusy || (main.id === "repair" && !currentCandidate)}
+                                >
+                                    <i class="bi {main.icon}" aria-hidden="true"></i>
+                                    {entryBusy ? "Working…" : main.label}
+                                </button>
+                                <RowMenu
+                                    items={actions.slice(1).map((action) => ({
+                                        ...action,
+                                        disabled:
+                                            mutationsBusy ||
+                                            (action.id === "repair" && !currentCandidate),
+                                    }))}
+                                    ariaLabel={`More actions for ${entry.title || entry.video_id}`}
+                                    on:select={(event) => runAction(event.detail, entry)}
+                                />
                             </footer>
                         {/if}
                     </article>
@@ -1247,105 +1117,17 @@
 </div>
 
 {#if previewTarget && previewEntry}
-    <div class="preview-overlay" role="presentation">
-        <section
-            bind:this={previewDialog}
-            class="preview-dialog"
-            role="dialog"
-            aria-modal="true"
-            aria-labelledby="candidate-preview-title"
-        >
-            <header class="preview-header">
-                <div>
-                    <span class="preview-kicker">
-                        <i class="bi {candidateHasExactId(previewTarget, previewEntry) ? "bi-fingerprint" : "bi-eye"}" aria-hidden="true"></i>
-                        {candidateHasExactId(previewTarget, previewEntry) ? "Exact-ID candidate" : "Manual-review candidate"}
-                    </span>
-                    <h2 id="candidate-preview-title">{candidateName(previewTarget)}</h2>
-                </div>
-                <button
-                    bind:this={previewCloseButton}
-                    class="button-quiet preview-close"
-                    on:click={() => closePreview()}
-                    aria-label="Close candidate preview"
-                >
-                    <i class="bi bi-x-lg" aria-hidden="true"></i>
-                </button>
-            </header>
-
-            <div class="preview-context">
-                <span><strong>Video ID</strong> <code>{previewEntry.video_id}</code></span>
-                <span><strong>Size</strong> {formatBytes(previewTarget.size_bytes)}</span>
-                <span><strong>Duration</strong> {formatDuration(previewTarget.duration_seconds)}</span>
-            </div>
-
-            <div class="preview-mode" role="group" aria-label="Preview mode">
-                <button
-                    class:active={previewMode === "video"}
-                    aria-pressed={previewMode === "video"}
-                    on:click={() => startPreview("video")}
-                >
-                    <i class="bi bi-play-btn" aria-hidden="true"></i> Watch
-                </button>
-                <button
-                    class:active={previewMode === "audio"}
-                    aria-pressed={previewMode === "audio"}
-                    on:click={() => startPreview("audio")}
-                >
-                    <i class="bi bi-headphones" aria-hidden="true"></i> Listen only
-                </button>
-            </div>
-
-            <div class:audio-mode={previewMode === "audio"} class="media-frame">
-                {#if previewLoading}
-                    <div class="media-loading" role="status">
-                        <i class="bi bi-arrow-clockwise spin" aria-hidden="true"></i>
-                        Preparing {previewMode === "audio" ? "audio" : "video"} preview…
-                    </div>
-                {/if}
-                {#if previewError}
-                    <div class="media-error" role="alert">
-                        <i class="bi bi-exclamation-triangle" aria-hidden="true"></i>
-                        <span>{previewError}</span>
-                    </div>
-                {:else if previewUrl && previewMode === "video"}
-                    <video
-                        bind:this={previewElement}
-                        src={previewUrl}
-                        controls
-                        playsinline
-                        preload="metadata"
-                        on:loadedmetadata={handleMediaReady}
-                        on:canplay={handleMediaReady}
-                        on:error={handleMediaError}
-                    >
-                        <track kind="captions" />
-                    </video>
-                {:else if previewUrl}
-                    <div class="audio-player">
-                        <i class="bi bi-soundwave" aria-hidden="true"></i>
-                        <audio
-                            bind:this={previewElement}
-                            src={previewUrl}
-                            controls
-                            preload="metadata"
-                            on:loadedmetadata={handleMediaReady}
-                            on:canplay={handleMediaReady}
-                            on:error={handleMediaError}
-                        >
-                            <track kind="captions" />
-                        </audio>
-                        <span>Listen from the beginning to identify this recovered channel.</span>
-                    </div>
-                {/if}
-            </div>
-
-            <footer class="preview-footer">
-                <span title={previewTarget.path}>{previewTarget.path}</span>
-                <button class="button" on:click={() => closePreview()}>Close preview</button>
-            </footer>
-        </section>
-    </div>
+    <MediaPreview
+        path={previewTarget.path}
+        title={candidateName(previewTarget)}
+        chips={[
+            candidateHasExactId(previewTarget, previewEntry)
+                ? "Exact-ID candidate"
+                : "Manual-review candidate",
+            `Video ID ${previewEntry.video_id}`,
+        ]}
+        on:close={closePreview}
+    />
 {/if}
 
 <style>
@@ -1354,78 +1136,9 @@
         gap: 12px;
     }
 
-    .page-heading {
-        display: flex;
-        min-height: 62px;
-        align-items: center;
-        justify-content: space-between;
-        gap: 16px;
-        padding: 10px 12px;
-        border: 1px solid var(--line-soft);
-        background: var(--surface);
-    }
-
-    .page-heading h1 {
-        display: flex;
-        align-items: center;
-        gap: 8px;
-        margin: 0;
-        color: var(--text);
-        font-size: 15px;
-        font-weight: 700;
-    }
-
-    .page-heading h1 i {
-        color: var(--accent);
-    }
-
-    .page-heading p {
-        margin: 3px 0 0;
-        color: var(--text-muted);
-        font-size: 11px;
-    }
-
-    .heading-actions,
-    .page-heading__status {
-        display: flex;
-        align-items: center;
-        gap: 8px;
-    }
-
-    .page-heading__status {
-        color: var(--text-muted);
-        font-size: 10px;
-        white-space: nowrap;
-    }
-
-    .rule-notice {
+    .links-status {
         display: grid;
-        grid-template-columns: 30px minmax(0, 1fr);
-        align-items: center;
-        gap: 9px;
-        padding: 9px 11px;
-        border: 1px solid var(--accent);
-        background: color-mix(in srgb, var(--surface-raised) 80%, var(--accent));
-    }
-
-    .rule-notice > i {
-        color: var(--accent-strong);
-        font-size: 18px;
-        text-align: center;
-    }
-
-    .rule-notice div {
-        display: grid;
-        gap: 1px;
-    }
-
-    .rule-notice strong,
-    .rule-notice span {
-        font-size: 11px;
-    }
-
-    .rule-notice span {
-        color: var(--text-muted);
+        gap: 6px;
     }
 
     .status-message {
@@ -1433,10 +1146,6 @@
         align-items: center;
         justify-content: space-between;
         gap: 10px;
-    }
-
-    .success-message {
-        border-color: var(--success);
     }
 
     .scan-message {
@@ -1450,115 +1159,21 @@
         white-space: nowrap;
     }
 
-    .inventory-strip {
-        display: grid;
-        grid-template-columns: repeat(4, minmax(0, 1fr));
-        border: 1px solid var(--line-soft);
-        background: var(--surface);
-    }
-
-    .inventory-strip div {
-        display: flex;
-        min-height: 38px;
-        align-items: baseline;
-        gap: 7px;
-        padding: 8px 10px;
-        border-right: 1px solid var(--line-soft);
-    }
-
-    .inventory-strip div:last-child {
-        border-right: 0;
-    }
-
-    .inventory-strip strong {
-        color: var(--accent-strong);
-        font-size: 14px;
-    }
-
-    .inventory-strip span {
-        color: var(--text-muted);
-        font-size: 10px;
-    }
-
-    .summary-grid {
-        display: grid;
-        grid-template-columns: repeat(6, minmax(0, 1fr));
-        border: 1px solid var(--line-soft);
-        background: var(--surface);
-    }
-
-    .summary-card {
-        display: grid;
-        grid-template-columns: 25px minmax(0, 1fr);
-        min-height: 54px;
-        align-items: center;
-        gap: 7px;
-        padding: 7px 8px;
-        border: 0;
-        border-right: 1px solid var(--line-soft);
-        border-bottom: 2px solid transparent;
-        background: var(--surface);
-        color: var(--text);
-        cursor: pointer;
-        text-align: left;
-    }
-
-    .summary-card:last-child {
-        border-right: 0;
-    }
-
-    .summary-card:hover,
-    .summary-card.selected {
-        background: var(--surface-hover);
-    }
-
-    .summary-card.selected {
-        border-bottom-color: var(--accent);
-    }
-
-    .summary-card > i {
-        color: var(--text-soft);
-        font-size: 16px;
-        text-align: center;
-    }
-
-    .summary-card--healthy > i,
     .entry-card--healthy .status-icon {
         color: var(--success);
     }
 
-    .summary-card--repair > i,
     .entry-card--repair .status-icon {
         color: var(--accent-strong);
     }
 
-    .summary-card--review > i,
-    .summary-card--invalid > i,
     .entry-card--review .status-icon,
     .entry-card--invalid .status-icon {
         color: var(--warning);
     }
 
-    .summary-card--missing > i,
     .entry-card--missing .status-icon {
         color: var(--danger);
-    }
-
-    .summary-card span {
-        display: grid;
-    }
-
-    .summary-card strong {
-        font-size: 14px;
-        line-height: 1.1;
-    }
-
-    .summary-card small {
-        overflow: hidden;
-        color: var(--text-muted);
-        font-size: 9px;
-        text-overflow: ellipsis;
-        white-space: nowrap;
     }
 
     .inventory-panel {
@@ -1569,24 +1184,13 @@
         flex-wrap: wrap;
     }
 
-    .filters {
-        display: flex;
-        align-items: center;
-        gap: 7px;
-    }
-
-    .filters input {
-        width: 230px;
-        padding: 5px 8px 5px 29px;
-    }
-
-    .filters select {
-        min-width: 145px;
-        padding: 5px 8px;
-    }
-
     .search-field {
         position: relative;
+    }
+
+    .search-field input {
+        width: 230px;
+        padding: 5px 8px 5px 29px;
     }
 
     .search-field i {
@@ -1665,35 +1269,6 @@
         color: var(--accent-strong);
         font-family: ui-monospace, "Cascadia Mono", monospace;
         font-size: 10px;
-    }
-
-    .status-badge {
-        flex: 0 0 auto;
-        padding: 3px 6px;
-        border: 1px solid var(--line);
-        background: var(--page-deep);
-        color: var(--text-soft);
-        font-size: 9px;
-        font-weight: 700;
-        letter-spacing: 0.04em;
-        text-transform: uppercase;
-    }
-
-    .status-badge--healthy {
-        border-color: var(--success);
-    }
-
-    .status-badge--repair {
-        border-color: var(--accent-strong);
-    }
-
-    .status-badge--review,
-    .status-badge--invalid {
-        border-color: var(--warning);
-    }
-
-    .status-badge--missing {
-        border-color: var(--danger);
     }
 
     .entry-detail {
@@ -1854,56 +1429,13 @@
 
     .entry-actions {
         display: flex;
+        flex-wrap: wrap;
         align-items: center;
-        justify-content: space-between;
-        gap: 10px;
+        justify-content: flex-end;
+        gap: 6px;
         padding: 7px 10px;
         border-top: 1px solid var(--line-soft);
         background: var(--page-deep);
-    }
-
-    .action-note {
-        display: inline-flex;
-        align-items: center;
-        gap: 6px;
-        color: var(--text-muted);
-        font-size: 9px;
-    }
-
-    .action-buttons {
-        display: flex;
-        flex-wrap: wrap;
-        justify-content: flex-end;
-        gap: 6px;
-    }
-
-    .loading-state,
-    .empty-state {
-        display: grid;
-        min-height: 190px;
-        place-items: center;
-        align-content: center;
-        gap: 6px;
-        padding: 24px;
-        color: var(--text-muted);
-        text-align: center;
-    }
-
-    .loading-state > i,
-    .empty-state > i {
-        color: var(--accent);
-        font-size: 23px;
-    }
-
-    .loading-state strong,
-    .empty-state strong {
-        color: var(--text);
-        font-size: 12px;
-    }
-
-    .loading-state span,
-    .empty-state span {
-        font-size: 10px;
     }
 
     .scan-progress {
@@ -1927,254 +1459,15 @@
         font-variant-numeric: tabular-nums;
     }
 
-    .preview-overlay {
-        position: fixed;
-        z-index: 100;
-        inset: 0;
-        display: grid;
-        place-items: center;
-        padding: 14px;
-        background: rgb(28 34 27 / 0.88);
-    }
-
-    .preview-dialog {
-        width: min(840px, 100%);
-        max-height: calc(100dvh - 28px);
-        overflow: auto;
-        border: 1px solid var(--line);
-        background: var(--surface);
-    }
-
-    .preview-header {
-        display: flex;
-        align-items: flex-start;
-        justify-content: space-between;
-        gap: 12px;
-        padding: 9px 10px;
-        border-bottom: 1px solid var(--line);
-        background: var(--surface-raised);
-    }
-
-    .preview-header h2 {
-        overflow: hidden;
-        max-width: 72vw;
-        margin: 2px 0 0;
-        font-size: 13px;
-        text-overflow: ellipsis;
-        white-space: nowrap;
-    }
-
-    .preview-kicker {
-        color: var(--success);
-        font-size: 9px;
-        font-weight: 700;
-        letter-spacing: 0.05em;
-        text-transform: uppercase;
-    }
-
-    .preview-close {
-        width: 30px;
-        padding: 4px;
-    }
-
-    .preview-context {
-        display: flex;
-        flex-wrap: wrap;
-        gap: 14px;
-        padding: 7px 10px;
-        border-bottom: 1px solid var(--line-soft);
-        color: var(--text-muted);
-        font-size: 10px;
-    }
-
-    .preview-context strong {
-        margin-right: 4px;
-        color: var(--text-soft);
-    }
-
-    .preview-mode {
-        display: flex;
-        border-bottom: 1px solid var(--line-soft);
-        background: var(--page-deep);
-    }
-
-    .preview-mode button {
-        min-height: 34px;
-        padding: 6px 13px;
-        border: 0;
-        border-right: 1px solid var(--line-soft);
-        border-bottom: 2px solid transparent;
-        background: transparent;
-        color: var(--text-muted);
-        cursor: pointer;
-        font-size: 11px;
-    }
-
-    .preview-mode button:hover,
-    .preview-mode button.active {
-        background: var(--surface-hover);
-        color: var(--text);
-    }
-
-    .preview-mode button.active {
-        border-bottom-color: var(--accent);
-    }
-
-    .media-frame {
-        position: relative;
-        display: grid;
-        min-height: 380px;
-        place-items: center;
-        background: #20271f;
-    }
-
-    .media-frame.audio-mode {
-        min-height: 180px;
-    }
-
-    .media-frame video {
-        display: block;
-        width: 100%;
-        max-height: min(58dvh, 560px);
-        background: #111;
-    }
-
-    .media-loading,
-    .media-error {
-        display: flex;
-        align-items: center;
-        justify-content: center;
-        gap: 8px;
-        padding: 18px;
-        color: var(--text-muted);
-        font-size: 11px;
-        text-align: center;
-    }
-
-    .media-error {
-        color: #f0d4ce;
-    }
-
-    .audio-player {
-        display: grid;
-        width: min(600px, calc(100% - 28px));
-        place-items: center;
-        gap: 10px;
-        padding: 18px;
-        border: 1px solid var(--line-soft);
-        background: var(--surface);
-    }
-
-    .audio-player > i {
-        color: var(--accent);
-        font-size: 24px;
-    }
-
-    .audio-player audio {
-        width: 100%;
-    }
-
-    .audio-player span {
-        color: var(--text-muted);
-        font-size: 10px;
-    }
-
-    .preview-footer {
-        display: flex;
-        align-items: center;
-        justify-content: space-between;
-        gap: 10px;
-        padding: 7px 10px;
-        border-top: 1px solid var(--line-soft);
-        background: var(--surface-raised);
-    }
-
-    .preview-footer > span {
-        overflow: hidden;
-        color: var(--text-muted);
-        font-family: ui-monospace, "Cascadia Mono", monospace;
-        font-size: 9px;
-        text-overflow: ellipsis;
-        white-space: nowrap;
-    }
-
-    .spin {
-        animation: spin 1s linear infinite;
-    }
-
-    .sr-only {
-        position: absolute;
-        width: 1px;
-        height: 1px;
-        padding: 0;
-        overflow: hidden;
-        clip: rect(0, 0, 0, 0);
-        white-space: nowrap;
-        border: 0;
-    }
-
-    @keyframes spin {
-        to {
-            transform: rotate(360deg);
-        }
-    }
-
-    @media (max-width: 900px) {
-        .summary-grid {
-            grid-template-columns: repeat(3, minmax(0, 1fr));
-        }
-
-        .summary-card:nth-child(3) {
-            border-right: 0;
-        }
-
-        .summary-card:nth-child(-n + 3) {
-            border-bottom: 1px solid var(--line-soft);
-        }
-
-        .inventory-strip {
-            grid-template-columns: repeat(2, minmax(0, 1fr));
-        }
-
-        .inventory-strip div:nth-child(2) {
-            border-right: 0;
-        }
-
-        .inventory-strip div:nth-child(-n + 2) {
-            border-bottom: 1px solid var(--line-soft);
-        }
-
-        .entry-actions {
-            align-items: flex-start;
-            flex-direction: column;
-        }
-
-        .action-buttons {
-            justify-content: flex-start;
-        }
-    }
-
     @media (max-width: 640px) {
-        .reconciliation-page :global(button),
-        .preview-overlay :global(button) {
+        .reconciliation-page :global(button) {
             min-width: 44px;
             min-height: 44px;
         }
 
-        .reconciliation-page :global(input:not([type="checkbox"]):not([type="radio"])),
-        .reconciliation-page :global(select) {
+        .reconciliation-page :global(input:not([type="checkbox"]):not([type="radio"])) {
             min-height: 44px;
             font-size: 16px;
-        }
-
-        .page-heading {
-            align-items: flex-start;
-            flex-direction: column;
-        }
-
-        .heading-actions {
-            width: 100%;
-            justify-content: space-between;
         }
 
         .inventory-header {
@@ -2182,15 +1475,8 @@
             flex-direction: column;
         }
 
-        .filters {
-            display: grid;
-            grid-template-columns: minmax(0, 1fr) 130px;
-            width: 100%;
-        }
-
-        .filters input,
-        .filters select,
-        .search-field {
+        .search-field,
+        .search-field input {
             width: 100%;
             min-width: 0;
         }
@@ -2237,10 +1523,8 @@
             justify-self: stretch;
         }
 
-        .entry-actions,
-        .action-buttons,
-        .action-buttons > :global(button) {
-            width: 100%;
+        .entry-actions > button {
+            flex: 1 1 auto;
         }
 
         .entry-heading {
@@ -2261,122 +1545,6 @@
         .candidate-select input {
             width: 20px;
             height: 20px;
-        }
-
-        .status-badge {
-            margin-left: 0;
-        }
-
-        .preview-overlay {
-            align-items: stretch;
-            padding:
-                max(6px, env(safe-area-inset-top))
-                max(6px, env(safe-area-inset-right))
-                max(6px, env(safe-area-inset-bottom))
-                max(6px, env(safe-area-inset-left));
-        }
-
-        .preview-dialog {
-            width: 100%;
-            max-height: 100%;
-            margin: auto;
-            overscroll-behavior: contain;
-        }
-
-        .preview-close {
-            width: 44px;
-            flex: 0 0 44px;
-        }
-
-        .preview-header h2 {
-            max-width: calc(100vw - 88px);
-        }
-
-        .preview-mode button {
-            min-height: 44px;
-            flex: 1;
-        }
-
-        .media-frame {
-            min-height: min(240px, 38dvh);
-        }
-
-        .preview-footer {
-            align-items: stretch;
-            flex-direction: column;
-            padding-bottom: max(7px, env(safe-area-inset-bottom));
-        }
-
-        .preview-footer > span {
-            overflow: visible;
-            text-overflow: clip;
-            white-space: normal;
-            overflow-wrap: anywhere;
-        }
-    }
-
-    @media (max-width: 760px) and (max-height: 600px) {
-        .preview-overlay {
-            place-items: stretch;
-        }
-
-        .preview-dialog {
-            max-height: 100%;
-        }
-
-        .media-frame,
-        .media-frame.audio-mode {
-            min-height: 140px;
-        }
-
-        .audio-player {
-            padding: 10px;
-        }
-    }
-
-    @media (max-width: 420px) {
-        .summary-grid {
-            grid-template-columns: repeat(2, minmax(0, 1fr));
-        }
-
-        .summary-card:nth-child(3) {
-            border-right: 1px solid var(--line-soft);
-        }
-
-        .summary-card:nth-child(2n) {
-            border-right: 0;
-        }
-
-        .summary-card:nth-child(-n + 4) {
-            border-bottom: 1px solid var(--line-soft);
-        }
-
-        .inventory-strip {
-            grid-template-columns: 1fr;
-        }
-
-        .inventory-strip div,
-        .inventory-strip div:nth-child(2) {
-            border-right: 0;
-            border-bottom: 1px solid var(--line-soft);
-        }
-
-        .inventory-strip div:last-child {
-            border-bottom: 0;
-        }
-
-        .filters {
-            grid-template-columns: 1fr;
-        }
-
-        .page-heading__status {
-            white-space: normal;
-        }
-    }
-
-    @media (prefers-reduced-motion: reduce) {
-        .spin {
-            animation: none;
         }
     }
 </style>

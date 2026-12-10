@@ -104,5 +104,6 @@
     @media (max-width: 760px) {
         .stat-strip { grid-template-columns: repeat(auto-fit, minmax(96px, 1fr)); }
         button.stat { min-height: 52px; }
+        .stat__label { white-space: normal; }
     }
 </style>

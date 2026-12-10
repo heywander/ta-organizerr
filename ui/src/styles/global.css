@@ -640,8 +640,11 @@ tbody tr:hover {
     padding-left: env(safe-area-inset-left);
   }
 
+  /* The brand keeps room for its name; status badges that do not fit beside
+     it drop onto their own line instead of squeezing it. */
   .brand {
-    min-width: 0;
+    min-width: 168px;
+    min-height: 48px;
     flex: 1;
     border-right: 0;
   }
@@ -653,6 +656,10 @@ tbody tr:hover {
   .app-header__row .jobs-indicator,
   .app-header__row .health-indicator {
     align-self: center;
+    margin: 5px 0 5px 6px;
+  }
+
+  .app-header__row .health-indicator {
     margin-right: 6px;
   }
 

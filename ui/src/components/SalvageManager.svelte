@@ -1,5 +1,9 @@
 <script lang="ts">
-    import { onDestroy, onMount, tick } from "svelte";
+    import { onDestroy, onMount } from "svelte";
+    import { notify } from "../lib/notify";
+    import EmptyState from "./ui/EmptyState.svelte";
+    import MediaPreview from "./ui/MediaPreview.svelte";
+    import PageHeader from "./ui/PageHeader.svelte";
 
     type MediaStream = {
         type?: string;
@@ -98,23 +102,12 @@
     let loadingJobs = true;
     let submitting = false;
     let cancellingJob = "";
-    let error: string | null = null;
-    let notice: string | null = null;
+    let jobsError: string | null = null;
     let pollTimer: ReturnType<typeof setTimeout> | null = null;
     let destroyed = false;
     let jobsRequest: AbortController | null = null;
 
     let previewTarget: PreviewTarget | null = null;
-    let previewMode: "video" | "audio" = "video";
-    let previewUrl = "";
-    let previewLoading = false;
-    let previewError: string | null = null;
-    let previewElement: HTMLMediaElement | null = null;
-    let previewRequest: AbortController | null = null;
-    let previewSequence = 0;
-    let previewCloseButton: HTMLButtonElement | null = null;
-    let previewReturnFocus: HTMLElement | null = null;
-    let previousBodyOverflow = "";
 
     function messageFrom(value: unknown): string {
         return value instanceof Error ? value.message : String(value);
@@ -584,6 +577,7 @@
             });
             const data = await readResponse(response);
             if (destroyed || controller.signal.aborted) return;
+            jobsError = null;
             jobs = jobsFrom(data);
 
             const newestDiagnosis = jobs.find(
@@ -656,7 +650,7 @@
             }
         } catch (value) {
             if ((value as Error)?.name !== "AbortError") {
-                error = `Could not load salvage jobs: ${messageFrom(value)}`;
+                jobsError = `Could not load salvage jobs: ${messageFrom(value)}`;
             }
         } finally {
             if (jobsRequest === controller) jobsRequest = null;
@@ -672,12 +666,12 @@
         if (!path || submitting) return;
         const expectedSeconds = parseExpectedDuration(expectedDuration);
         if (expectedDuration.trim() && expectedSeconds === null) {
-            error = "Expected duration must be seconds, MM:SS, or HH:MM:SS.";
+            notify("Expected duration must be seconds, MM:SS, or HH:MM:SS.", {
+                tone: "error",
+            });
             return;
         }
         submitting = true;
-        error = null;
-        notice = null;
         diagnosis = null;
         diagnosedSourcePath = "";
         diagnosedCandidatePath = "";
@@ -718,14 +712,18 @@
             if (returnedJob.id) {
                 jobs = [returnedJob, ...jobs.filter((job) => job.id !== returnedJob.id)];
             }
-            notice =
+            notify(
                 data.message ||
-                (response.status === 202
-                    ? "Deep inspection queued. The file is read sequentially; large or damaged media can take a while."
-                    : "Inspection complete.");
+                    (response.status === 202
+                        ? "Deep inspection queued. The file is read sequentially; large or damaged media can take a while."
+                        : "Inspection complete."),
+                { tone: response.status === 202 ? "info" : "success" },
+            );
             schedulePoll(400);
         } catch (value) {
-            error = `Inspection could not start: ${messageFrom(value)}`;
+            notify(`Inspection could not start: ${messageFrom(value)}`, {
+                tone: "error",
+            });
         } finally {
             submitting = false;
         }
@@ -741,8 +739,6 @@
         if (!confirm(explanation)) return;
 
         submitting = true;
-        error = null;
-        notice = null;
         try {
             const response = await fetch("/api/salvage/start", {
                 method: "POST",
@@ -762,12 +758,15 @@
             if (job.id) {
                 jobs = [job, ...jobs.filter((item) => item.id !== job.id)];
             }
-            notice =
+            notify(
                 data.message ||
-                `${operationLabel(operation)} started. Output will be written separately from the archive source.`;
+                    `${operationLabel(operation)} started. Output will be written separately from the archive source.`,
+            );
             schedulePoll(400);
         } catch (value) {
-            error = `Salvage could not start: ${messageFrom(value)}`;
+            notify(`Salvage could not start: ${messageFrom(value)}`, {
+                tone: "error",
+            });
         } finally {
             submitting = false;
         }
@@ -778,7 +777,6 @@
         if (!confirm("Stop this job? Any incomplete output will not replace the source file."))
             return;
         cancellingJob = job.id;
-        error = null;
         try {
             const response = await fetch(
                 `/api/salvage/jobs/${encodeURIComponent(job.id)}/cancel`,
@@ -793,10 +791,12 @@
                         : { ...item, status: "cancelling" }
                     : item,
             );
-            notice = data.message || "Cancellation requested.";
+            notify(data.message || "Cancellation requested.");
             schedulePoll(300);
         } catch (value) {
-            error = `Job could not be cancelled: ${messageFrom(value)}`;
+            notify(`Job could not be cancelled: ${messageFrom(value)}`, {
+                tone: "error",
+            });
         } finally {
             cancellingJob = "";
         }
@@ -826,106 +826,16 @@
         window.scrollTo({ top: 0, behavior: "smooth" });
     }
 
-    function closePreview(restoreFocus = true) {
-        const returnFocus = previewReturnFocus;
-        previewSequence += 1;
-        previewRequest?.abort();
-        previewRequest = null;
-        if (previewElement) {
-            previewElement.pause();
-            previewElement.removeAttribute("src");
-            previewElement.load();
-            previewElement = null;
-        }
+    function closePreview() {
         previewTarget = null;
-        previewUrl = "";
-        previewLoading = false;
-        previewError = null;
-        previewMode = "video";
-        previewReturnFocus = null;
-        document.body.style.overflow = previousBodyOverflow;
-        if (restoreFocus && returnFocus?.isConnected) {
-            void tick().then(() => returnFocus.focus());
-        }
     }
 
-    function openPreview(path: string, label?: string) {
+    function openPreview(path: string, label: string) {
         if (!path) return;
-        closePreview(false);
-        previewReturnFocus =
-            document.activeElement instanceof HTMLElement
-                ? document.activeElement
-                : null;
-        previousBodyOverflow = document.body.style.overflow;
-        document.body.style.overflow = "hidden";
-        previewTarget = { path, label: label || basename(path) };
-        void startPreview("video");
-        void tick().then(() => previewCloseButton?.focus());
-    }
-
-    async function startPreview(mode: "video" | "audio") {
-        if (!previewTarget) return;
-        previewSequence += 1;
-        const sequence = previewSequence;
-        previewRequest?.abort();
-        if (previewElement) {
-            previewElement.pause();
-            previewElement.removeAttribute("src");
-            previewElement.load();
-            previewElement = null;
-        }
-        previewMode = mode;
-        previewUrl = "";
-        previewError = null;
-        previewLoading = true;
-        const controller = new AbortController();
-        previewRequest = controller;
-        const endpoint =
-            mode === "audio"
-                ? "/api/salvage/preview/audio"
-                : "/api/salvage/preview";
-        const url = `${endpoint}?filepath=${encodeURIComponent(previewTarget.path)}`;
-        try {
-            const response = await fetch(url, {
-                method: "HEAD",
-                signal: controller.signal,
-            });
-            if (!response.ok) {
-                const messages: Record<number, string> = {
-                    403: "The server refused this path.",
-                    404: "The file no longer exists.",
-                    415: "This stream cannot be previewed in the browser.",
-                    422: "No readable audio stream was found.",
-                    429: "Another preview is already being prepared.",
-                    503: "The preview helper is temporarily unavailable.",
-                };
-                throw new Error(
-                    messages[response.status] ||
-                        `Preview failed with status ${response.status}.`,
-                );
-            }
-            if (sequence !== previewSequence) return;
-            previewUrl = url;
-        } catch (value) {
-            if ((value as Error)?.name === "AbortError") return;
-            if (sequence !== previewSequence) return;
-            previewError = messageFrom(value);
-            previewLoading = false;
-        } finally {
-            if (sequence === previewSequence) previewRequest = null;
-        }
-    }
-
-    function handlePreviewReady() {
-        previewLoading = false;
-    }
-
-    function handleKeydown(event: KeyboardEvent) {
-        if (event.key === "Escape" && previewTarget) closePreview();
+        previewTarget = { path, label };
     }
 
     onMount(() => {
-        window.addEventListener("keydown", handleKeydown);
         const params = new URLSearchParams(window.location.search);
         sourcePath = params.get("path") || sourcePath;
         candidatePath = params.get("candidate") || candidatePath;
@@ -938,8 +848,6 @@
         candidateRequestSequence += 1;
         if (pollTimer) clearTimeout(pollTimer);
         jobsRequest?.abort();
-        window.removeEventListener("keydown", handleKeydown);
-        closePreview(false);
     });
 
     $: exactCandidates = (diagnosis?.candidates || []).filter(
@@ -969,51 +877,50 @@
 </script>
 
 <div class="salvage-page">
-    <section class="panel salvage-brief" aria-labelledby="salvage-heading">
-        <div class="salvage-brief__heading">
-            <span class="salvage-brief__mark" aria-hidden="true">
-                <i class="bi bi-life-preserver"></i>
-            </span>
-            <div>
-                <h1 id="salvage-heading" class="section-title">Media salvage</h1>
-                <p class="section-description">
-                    Inspect damaged media and write the readable portions to a separate recovery file.
-                </p>
-            </div>
-        </div>
-        <div class="salvage-brief__rules" aria-label="Safety rules">
-            <span><i class="bi bi-shield-check"></i> Original preserved</span>
-            <span><i class="bi bi-folder2-open"></i> Separate output</span>
-            <span><i class="bi bi-fingerprint"></i> Candidates compared only</span>
-        </div>
-    </section>
+    <PageHeader
+        title="Salvage a file"
+        icon="bi-life-preserver"
+        summary="Get a playable copy out of a damaged file. The original is never changed."
+        helpId="recovery.salvage"
+    >
+        <svelte:fragment slot="help">
+            <p>
+                Salvage keeps what is still readable in a damaged file. It cannot recreate
+                content that is missing.
+            </p>
+            <ul>
+                <li>The original file is never changed.</li>
+                <li>The result is written as a separate, new file.</li>
+                <li>
+                    Other copies of the same video are only compared. They are never mixed
+                    into the damaged file.
+                </li>
+            </ul>
+            <p>
+                <strong>1. Select.</strong> Another copy is only compared when its video ID
+                matches exactly; a similar file name is not enough. Give the expected full
+                duration when the file plays shorter than it should, for example a ten-minute
+                video that stops after four minutes, so the report knows how much is missing.
+            </p>
+            <p>
+                <strong>2. Diagnosis.</strong> Inspecting reads the file's details and then the
+                whole file from start to end, without changing it. Large or damaged files can
+                take a while; progress shows under Salvage jobs. A fully readable copy with the
+                same video ID is usually better than any salvage output. Choosing a copy in the
+                list only changes what is previewed.
+            </p>
+            <p>
+                <strong>3. Output.</strong> Remux copies the readable parts into a new file. It
+                can help with a damaged index or timestamps, but not with unreadable parts or an
+                MP4 whose <code>moov</code> structure is missing. Recover decodes and re-encodes
+                what still plays; damaged parts may be skipped, frozen, silent or cut short.
+                Specialized reference recovery is not guaranteed.
+            </p>
+        </svelte:fragment>
+    </PageHeader>
 
-    <div class="notice salvage-reality" role="note">
-        <i class="bi bi-info-circle" aria-hidden="true"></i>
-        <div>
-            <strong>Salvage is not reconstruction.</strong>
-            Remuxing can rebuild a damaged container or index when packets remain readable. Recovery can retain frames and audio that still decode, but bytes lost to corruption cannot be recreated. Exact-ID candidates are compared as alternate copies; they are never mixed into the damaged source automatically.
-        </div>
-    </div>
-
-    {#if error}
-        <div class="notice notice--error" role="alert">
-            <i class="bi bi-exclamation-triangle" aria-hidden="true"></i>
-            <span>{error}</span>
-            <button class="button-quiet notice-dismiss" on:click={() => (error = null)} aria-label="Dismiss error">
-                <i class="bi bi-x-lg"></i>
-            </button>
-        </div>
-    {/if}
-
-    {#if notice}
-        <div class="notice salvage-notice" role="status">
-            <i class="bi bi-check2-circle" aria-hidden="true"></i>
-            <span>{notice}</span>
-            <button class="button-quiet notice-dismiss" on:click={() => (notice = null)} aria-label="Dismiss notice">
-                <i class="bi bi-x-lg"></i>
-            </button>
-        </div>
+    {#if jobsError}
+        <div class="notice notice--error" role="alert">{jobsError}</div>
     {/if}
 
     <div class="salvage-layout">
@@ -1028,7 +935,7 @@
                         <p class="section-description">Paths must be inside a configured source, organized, import, or salvage media root.</p>
                     </div>
                     {#if sourcePath.trim()}
-                        <button class="button" on:click={() => openPreview(sourcePath.trim(), "Source preview")}>
+                        <button class="button" on:click={() => openPreview(sourcePath.trim(), "Source file")}>
                             <i class="bi bi-play-btn"></i> Preview source
                         </button>
                     {/if}
@@ -1062,7 +969,7 @@
                             spellcheck="false"
                             disabled={submitting}
                         />
-                        <p>Filename resemblance is not enough. The server verifies the exact video ID before comparing a candidate.</p>
+                        <p>Compared only if its video ID matches exactly.</p>
                     </details>
                     <div class="expected-entry">
                         <label for="salvage-expected">Expected full duration <span>optional</span></label>
@@ -1074,20 +981,17 @@
                             autocomplete="off"
                             disabled={submitting}
                         />
-                        <p>Use this when a ten-minute file only plays for four minutes. It gives the report a known completeness baseline.</p>
+                        <p>Set this when the file plays shorter than it should.</p>
                     </div>
                 </div>
             </section>
 
-            <section class="panel diagnosis-panel" aria-labelledby="diagnosis-heading">
+            <section class="panel" aria-labelledby="diagnosis-heading">
                 <header class="section-header">
-                    <div>
-                        <h2 id="diagnosis-heading" class="section-title">
-                            <span class="step-number">2</span>
-                            Diagnosis
-                        </h2>
-                        <p class="section-description">Container metadata plus a sequential decode check.</p>
-                    </div>
+                    <h2 id="diagnosis-heading" class="section-title">
+                        <span class="step-number">2</span>
+                        Diagnosis
+                    </h2>
                 </header>
 
                 {#if diagnosis?.source && diagnosisMatchesSource}
@@ -1136,7 +1040,7 @@
                                         <i class={`bi bi-arrow-clockwise ${candidateScanning ? "spin" : ""}`}></i> Rescan copies
                                     </button>
                                     {#if selectedCandidateReport?.path}
-                                        <button class="button" on:click={() => openPreview(selectedCandidateReport.path || "", "Candidate preview")}>
+                                        <button class="button" on:click={() => openPreview(selectedCandidateReport.path || "", "Candidate file")}>
                                             <i class="bi bi-play-btn"></i> Preview selected
                                         </button>
                                     {/if}
@@ -1191,7 +1095,7 @@
                                 <div class="candidate-list">
                                     <div class="candidate-guidance">
                                         <i class="bi bi-signpost-split"></i>
-                                        <span>A fully decoded exact-ID copy is usually better evidence than a salvage output. Selection here only changes the comparison preview; it does not patch or mix streams.</span>
+                                        <span>Choosing a copy only changes what "Preview selected" plays.</span>
                                     </div>
                                     <label class:selected={!selectedCandidate}>
                                         <input type="radio" name="salvage-candidate-choice" bind:group={selectedCandidate} value="" />
@@ -1214,40 +1118,34 @@
                                                 {/if}
                                                 <code>{candidate.path}</code>
                                             </span>
-                                            <span class="candidate-badge"><i class={`bi ${candidate.full_decode_checked ? "bi-shield-check" : "bi-fingerprint"}`}></i> {candidate.full_decode_checked ? "Decode checked" : "Exact ID"}</span>
+                                            <span class="tag candidate-badge"><i class={`bi ${candidate.full_decode_checked ? "bi-shield-check" : "bi-fingerprint"}`}></i> {candidate.full_decode_checked ? "Decode checked" : "Exact ID"}</span>
                                         </label>
                                     {/each}
                                 </div>
                             {:else if !candidateScanning && !candidateScanError}
-                                <div class="empty-state compact">
-                                    <i class="bi bi-files"></i>
+                                <EmptyState icon="bi-files">
                                     {#if diagnosis.candidate_scan_complete === false}
-                                        <span>The bounded candidate search ended before every location was checked. Provide a known exact-ID path above or retry; source-only salvage remains available.</span>
+                                        The bounded candidate search ended before every location was checked. Provide a known exact-ID path above or retry; source-only salvage remains available.
                                     {:else}
-                                        <span>No alternate exact-ID file was found in the scanned locations. Source-only salvage is still available.</span>
+                                        No alternate exact-ID file was found in the scanned locations. Source-only salvage is still available.
                                     {/if}
-                                </div>
+                                </EmptyState>
                             {/if}
                         </div>
                     </div>
                 {:else}
-                    <div class="empty-state diagnosis-empty">
-                        <i class="bi bi-activity"></i>
-                        <strong>No diagnosis yet</strong>
-                        <span>Inspecting reads the complete source without modifying it. Progress appears in the job queue.</span>
-                    </div>
+                    <EmptyState icon="bi-activity">
+                        No diagnosis yet. Inspect a file to see what can still be read.
+                    </EmptyState>
                 {/if}
             </section>
 
             <section class="panel" aria-labelledby="operation-heading">
                 <header class="section-header">
-                    <div>
-                        <h2 id="operation-heading" class="section-title">
-                            <span class="step-number">3</span>
-                            Create salvage output
-                        </h2>
-                        <p class="section-description">Both operations preserve the source and write a new result.</p>
-                    </div>
+                    <h2 id="operation-heading" class="section-title">
+                        <span class="step-number">3</span>
+                        Create salvage output
+                    </h2>
                 </header>
                 {#if diagnosisMatchesSource && diagnosis?.salvage_supported === false}
                     <div class="candidate-guidance operation-blocker" role="note">
@@ -1260,7 +1158,7 @@
                         <i class="bi bi-box-arrow-in-down"></i>
                         <div>
                             <h3>Remux surviving packets</h3>
-                            <p>Copy readable packets into a new container. This can help with index or timestamp damage, but cannot recover unreadable packets or a missing normal MP4 <code>moov</code> structure.</p>
+                            <p>Copies the readable parts into a new file as they are.</p>
                         </div>
                         <button class="button" on:click={() => startSalvage("remux")} disabled={!canStartSalvage || submitting}>
                             Remux packets
@@ -1270,7 +1168,7 @@
                         <i class="bi bi-tools"></i>
                         <div>
                             <h3>Recover decodable media</h3>
-                            <p>Decode and re-encode what remains readable. Damaged spans may be skipped, frozen, silent, or shortened. Specialized reference recovery is not guaranteed.</p>
+                            <p>Re-encodes what still plays into a new file.</p>
                         </div>
                         <button class="button-primary" on:click={() => startSalvage("reencode")} disabled={!canStartSalvage || submitting}>
                             Recover media
@@ -1297,16 +1195,16 @@
 
             <div class="jobs-list">
                 {#if loadingJobs && !jobs.length}
-                    <div class="empty-state compact"><i class="bi bi-arrow-repeat spin"></i><span>Loading jobs…</span></div>
+                    <EmptyState icon="bi-arrow-repeat spin">Loading jobs…</EmptyState>
                 {:else if !jobs.length}
-                    <div class="empty-state compact"><i class="bi bi-inbox"></i><span>No salvage jobs have been recorded.</span></div>
+                    <EmptyState>No salvage jobs have been recorded.</EmptyState>
                 {:else}
                     {#each jobs as job (job.id)}
                         <article class:job-failed={job.status === "failed"} class:job-complete={terminalStatuses.has(job.status) && job.status !== "failed"}>
                             <button class="job-main" on:click={() => selectJob(job)} aria-label={`Open ${operationLabel(job.operation)} job`}>
                                 <span class="job-heading">
                                     <strong>{operationLabel(job.operation)}</strong>
-                                    <small data-status={job.status}>{statusLabel(job.status)}</small>
+                                    <span class="tag" class:tag--bad={job.status === "failed"}>{statusLabel(job.status)}</span>
                                 </span>
                                 <span class="job-file" title={job.source_path}>{basename(job.source_path || "Unknown source")}</span>
                                 {#if isActive(job)}
@@ -1360,59 +1258,17 @@
 </div>
 
 {#if previewTarget}
-    <div class="preview-backdrop" role="presentation" on:click={() => closePreview()}>
-        <section class="preview-dialog" role="dialog" aria-modal="true" aria-labelledby="salvage-preview-title" on:click|stopPropagation>
-            <header>
-                <div>
-                    <h2 id="salvage-preview-title"><i class="bi bi-play-btn"></i> {previewTarget.label}</h2>
-                    <code>{previewTarget.path}</code>
-                </div>
-                <button bind:this={previewCloseButton} class="button-quiet" on:click={() => closePreview()} aria-label="Close preview">
-                    <i class="bi bi-x-lg"></i>
-                </button>
-            </header>
-            <div class="preview-tabs" role="tablist" aria-label="Preview mode">
-                <button class:active={previewMode === "video"} role="tab" aria-selected={previewMode === "video"} on:click={() => startPreview("video")}>
-                    <i class="bi bi-film"></i> Watch
-                </button>
-                <button class:active={previewMode === "audio"} role="tab" aria-selected={previewMode === "audio"} on:click={() => startPreview("audio")}>
-                    <i class="bi bi-headphones"></i> Listen only
-                </button>
-            </div>
-            <div class="preview-stage">
-                {#if previewLoading}
-                    <div class="preview-message"><i class="bi bi-arrow-repeat spin"></i><span>Preparing preview…</span></div>
-                {/if}
-                {#if previewError}
-                    <div class="preview-message preview-message--error"><i class="bi bi-exclamation-triangle"></i><span>{previewError}</span></div>
-                {:else if previewUrl && previewMode === "video"}
-                    <video bind:this={previewElement} src={previewUrl} controls playsinline preload="metadata" on:loadedmetadata={handlePreviewReady} on:canplay={handlePreviewReady} on:error={() => { previewLoading = false; previewError = "The browser could not decode this video stream. Try Listen only or inspect the job report."; }}></video>
-                {:else if previewUrl}
-                    <div class="audio-preview">
-                        <i class="bi bi-soundwave"></i>
-                        <audio bind:this={previewElement} src={previewUrl} controls preload="metadata" on:loadedmetadata={handlePreviewReady} on:canplay={handlePreviewReady} on:error={() => { previewLoading = false; previewError = "The browser could not decode the audio preview."; }}></audio>
-                    </div>
-                {/if}
-            </div>
-            <footer>Preview reads the selected file. It does not modify or promote it into the archive.</footer>
-        </section>
-    </div>
+    <MediaPreview
+        service="salvage"
+        path={previewTarget.path}
+        title={basename(previewTarget.path)}
+        pathLabel={previewTarget.label}
+        on:close={closePreview}
+    />
 {/if}
 
 <style>
     .salvage-page { display: grid; gap: 12px; }
-    .salvage-brief { display: flex; min-height: 70px; align-items: center; justify-content: space-between; gap: 18px; padding: 10px 12px; background: var(--surface-raised) !important; }
-    .salvage-brief__heading { display: flex; align-items: center; gap: 10px; }
-    .salvage-brief__mark { display: grid; width: 38px; height: 38px; place-items: center; border: 1px solid var(--line); background: var(--page-deep); color: var(--accent); font-size: 18px; }
-    .salvage-brief__rules { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 6px; }
-    .salvage-brief__rules span { display: inline-flex; align-items: center; gap: 5px; padding: 5px 7px; border: 1px solid var(--line-soft); background: var(--surface); color: var(--text-soft); font-size: 10px; }
-    .salvage-brief__rules i { color: var(--accent); }
-    .salvage-reality, .salvage-notice, .notice--error { display: flex; align-items: flex-start; gap: 9px; }
-    .salvage-reality { border-left: 3px solid var(--warning); background: var(--page-deep); }
-    .salvage-reality i { margin-top: 1px; color: var(--warning); }
-    .salvage-reality strong { display: block; margin-bottom: 2px; color: var(--text); }
-    .salvage-notice i { color: var(--success); }
-    .notice-dismiss { min-height: 22px; margin: -4px -6px -4px auto; padding: 3px 6px; }
     .salvage-layout { display: grid; grid-template-columns: minmax(0, 1fr) 310px; gap: 12px; align-items: start; }
     .salvage-workspace { display: grid; min-width: 0; gap: 12px; }
     .step-number { display: inline-grid; width: 18px; height: 18px; place-items: center; border: 1px solid var(--line); background: var(--page-deep); color: var(--accent); font-size: 10px; }
@@ -1428,7 +1284,6 @@
     .expected-entry { display: grid; grid-template-columns: 154px minmax(110px, 160px) minmax(0, 1fr); align-items: center; gap: 8px; padding-top: 8px; border-top: 1px solid var(--line-soft); }
     .expected-entry label span { color: var(--text-muted); font-weight: 400; }
     .expected-entry p { margin: 0; color: var(--text-muted); font-size: 10px; }
-    .diagnosis-panel { min-height: 260px; }
     .diagnosis-body { display: grid; gap: 12px; padding: 12px; }
     .media-report { border: 1px solid var(--line-soft); background: var(--page-deep); }
     .media-report__title { display: flex; align-items: center; gap: 9px; padding: 9px 10px; border-bottom: 1px solid var(--line-soft); background: var(--surface); }
@@ -1482,13 +1337,12 @@
     .candidate-copy .candidate-checksum { color: var(--text-soft); font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }
     .candidate-copy .candidate-warning { color: var(--warning); white-space: normal; }
     .candidate-copy code { margin-top: 3px; color: var(--text-soft); font-size: 9px; }
-    .candidate-badge { display: inline-flex; align-items: center; gap: 4px; padding: 3px 5px; border: 1px solid var(--line); color: var(--accent-strong); font-size: 9px; white-space: nowrap; }
     .operation-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); }
     .operation-grid article { display: grid; grid-template-columns: 28px minmax(0, 1fr); gap: 8px; padding: 12px; border-right: 1px solid var(--line-soft); }
     .operation-grid article:last-child { border-right: 0; }
     .operation-grid article > i { display: grid; width: 28px; height: 28px; place-items: center; border: 1px solid var(--line-soft); background: var(--page-deep); color: var(--accent); }
     .operation-grid h3 { margin: 0; font-size: 12px; }
-    .operation-grid p { min-height: 47px; margin: 3px 0 8px; color: var(--text-muted); font-size: 10px; }
+    .operation-grid p { margin: 3px 0 8px; color: var(--text-muted); font-size: 10px; }
     .operation-grid button { grid-column: 2; justify-self: start; }
     .jobs-panel { position: sticky; top: 56px; max-height: calc(100vh - 68px); overflow: hidden; }
     .jobs-list { max-height: calc(100vh - 112px); overflow-y: auto; }
@@ -1499,8 +1353,6 @@
     .job-main:hover { background: var(--surface-hover); }
     .job-heading { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
     .job-heading strong { font-size: 11px; }
-    .job-heading small { color: var(--text-muted); font-size: 9px; letter-spacing: .05em; text-transform: uppercase; }
-    .job-heading small[data-status="failed"] { color: #f0d4ce; }
     .job-file { overflow: hidden; color: var(--text-soft); font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 10px; text-overflow: ellipsis; white-space: nowrap; }
     .job-progress { display: block; height: 5px; border: 1px solid var(--line-soft); background: var(--surface); overflow: hidden; }
     .job-progress span { display: block; height: 100%; background: var(--accent); }
@@ -1513,39 +1365,13 @@
     .job-duration { display: flex; justify-content: space-between; gap: 8px; padding: 6px 9px; border-top: 1px solid var(--line-soft); color: var(--text-muted); font-size: 9px; }
     .job-duration.duration-warning { border-left: 2px solid var(--warning); color: var(--warning); }
     .job-duration.duration-warning::before { content: "Output shorter"; margin-right: auto; font-weight: 700; text-transform: uppercase; }
-    .empty-state { display: grid; place-items: center; gap: 5px; padding: 30px 14px; color: var(--text-muted); text-align: center; }
-    .empty-state > i { color: var(--accent); font-size: 20px; }
-    .empty-state strong { color: var(--text-soft); font-size: 11px; }
-    .empty-state span { max-width: 430px; font-size: 10px; }
-    .empty-state.compact { grid-template-columns: auto minmax(0, 1fr); place-items: center start; padding: 14px; text-align: left; }
-    .empty-state.compact > i { font-size: 14px; }
-    .diagnosis-empty { min-height: 190px; }
-    .preview-backdrop { position: fixed; inset: 0; z-index: 100; display: grid; place-items: center; padding: 18px; background: rgb(28 34 27 / .88); }
-    .preview-dialog { display: grid; width: min(900px, 100%); max-height: calc(100vh - 36px); border: 1px solid var(--line); background: var(--surface); box-shadow: 0 18px 60px rgb(0 0 0 / .4); overflow: hidden; }
-    .preview-dialog > header { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; padding: 9px 10px; border-bottom: 1px solid var(--line-soft); background: var(--surface-raised); }
-    .preview-dialog h2 { display: flex; align-items: center; gap: 7px; margin: 0; font-size: 12px; }
-    .preview-dialog header code { display: block; max-width: 760px; margin-top: 3px; color: var(--text-muted); font-size: 9px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-    .preview-tabs { display: flex; border-bottom: 1px solid var(--line-soft); background: var(--page-deep); }
-    .preview-tabs button { min-height: 32px; padding: 5px 12px; border: 0; border-right: 1px solid var(--line-soft); border-bottom: 2px solid transparent; background: transparent; color: var(--text-soft); cursor: pointer; font-size: 10px; }
-    .preview-tabs button.active { border-bottom-color: var(--accent); background: var(--surface); color: var(--text); }
-    .preview-stage { position: relative; display: grid; min-height: 310px; max-height: calc(100vh - 180px); place-items: center; padding: 10px; background: #20261f; overflow: auto; }
-    .preview-stage video { display: block; width: 100%; max-height: calc(100vh - 200px); background: #000; }
-    .audio-preview { display: grid; width: min(560px, 100%); place-items: center; gap: 18px; padding: 35px; border: 1px solid var(--line-soft); background: var(--page-deep); }
-    .audio-preview > i { color: var(--accent); font-size: 38px; }
-    .audio-preview audio { width: 100%; }
-    .preview-message { position: absolute; z-index: 2; display: flex; align-items: center; gap: 8px; padding: 8px 10px; border: 1px solid var(--line); background: var(--surface); color: var(--text-soft); font-size: 11px; }
-    .preview-message--error { border-color: var(--danger); color: #f0d4ce; }
-    .preview-dialog > footer { padding: 7px 10px; border-top: 1px solid var(--line-soft); background: var(--page-deep); color: var(--text-muted); font-size: 9px; }
-    .spin { animation: spin 900ms linear infinite; }
-    @keyframes spin { to { transform: rotate(360deg); } }
     @media (max-width: 980px) {
         .salvage-layout { grid-template-columns: minmax(0, 1fr); }
         .jobs-panel { position: static; max-height: none; }
         .jobs-list { max-height: 420px; }
     }
     @media (max-width: 700px) {
-        .salvage-page :global(button),
-        .preview-backdrop :global(button) {
+        .salvage-page :global(button) {
             min-width: 44px;
             min-height: 44px;
         }
@@ -1554,9 +1380,6 @@
             min-height: 44px;
             font-size: 16px;
         }
-
-        .salvage-brief { align-items: stretch; flex-direction: column; }
-        .salvage-brief__rules { justify-content: flex-start; }
         .salvage-workspace > .panel > .section-header { align-items: stretch; flex-direction: column; }
         .salvage-workspace > .panel > .section-header > .button { width: 100%; }
         .path-row, .operation-grid { grid-template-columns: minmax(0, 1fr); }
@@ -1584,8 +1407,7 @@
         .candidate-copy code,
         .job-file,
         .job-output,
-        .job-detail span:first-child,
-        .preview-dialog header code {
+        .job-detail span:first-child {
             overflow: visible;
             text-overflow: clip;
             white-space: normal;
@@ -1594,36 +1416,5 @@
         .job-actions { display: grid; grid-template-columns: repeat(auto-fit, minmax(130px, 1fr)); }
         .job-actions button { width: 100%; min-height: 44px; font-size: 11px; }
         .job-duration { flex-wrap: wrap; }
-        .notice-dismiss { width: 44px; min-height: 44px; flex: 0 0 44px; }
-        .salvage-reality > div,
-        .salvage-notice > span,
-        .notice--error > span { min-width: 0; overflow-wrap: anywhere; }
-        .preview-backdrop {
-            align-items: stretch;
-            padding:
-                max(6px, env(safe-area-inset-top))
-                max(6px, env(safe-area-inset-right))
-                max(6px, env(safe-area-inset-bottom))
-                max(6px, env(safe-area-inset-left));
-        }
-        .preview-dialog {
-            width: 100%;
-            max-height: 100%;
-            margin: auto;
-            grid-template-rows: auto auto minmax(0, 1fr) auto;
-            overflow: auto;
-            overscroll-behavior: contain;
-        }
-        .preview-dialog > header .button-quiet { width: 44px; flex: 0 0 44px; }
-        .preview-tabs button { min-height: 44px; flex: 1; }
-        .preview-stage { min-height: min(240px, 40dvh); max-height: none; }
-        .preview-stage video { max-height: 100%; }
-        .audio-preview { padding: 14px; }
-        .preview-dialog > footer { padding-bottom: max(7px, env(safe-area-inset-bottom)); }
-    }
-
-    @media (max-width: 760px) and (max-height: 600px) {
-        .preview-stage { min-height: 140px; }
-        .audio-preview { gap: 10px; padding: 10px; }
     }
 </style>

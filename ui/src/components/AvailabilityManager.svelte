@@ -10,6 +10,11 @@
         normalizeTerminationEligibility,
         terminationEligibilityMessage,
     } from "../lib/availabilityEligibility.js";
+    import { notify } from "../lib/notify";
+    import Collapsible from "./ui/Collapsible.svelte";
+    import EmptyState from "./ui/EmptyState.svelte";
+    import PageHeader from "./ui/PageHeader.svelte";
+    import RowMenu from "./ui/RowMenu.svelte";
 
     type EvidenceSignal = { key: string; value: string };
 
@@ -188,7 +193,6 @@
     let planningDesignation = false;
     let applyingDesignation = false;
     let designationError = "";
-    let designationSuccess = "";
     let confirmation = "";
     let designationGeneration = 0;
 
@@ -234,6 +238,50 @@
             designationPlan.blockers.length === 0 &&
             confirmation === confirmationPhrase,
     );
+
+    // The video checks that sit behind "More checks", with the same
+    // conditions the three separate buttons had.
+    $: checkRunning = jobRunning(activeJob);
+    $: noVideosToCheck = Boolean(
+        selectedChannel && selectedChannel.localVideoCount === 0 && videoTotal === 0,
+    );
+    $: moreCheckItems = [
+        {
+            id: "smart",
+            label: "Smart video check",
+            icon: "bi-collection-play",
+            disabled: checkRunning || noVideosToCheck,
+        },
+        {
+            id: "selected",
+            label: `Check ${selectedVideoIds.size} selected`,
+            icon: "bi-list-check",
+            disabled: checkRunning || selectedVideoIds.size === 0,
+            title: "Check only selected exact IDs",
+        },
+        {
+            id: "all",
+            label: "Check all",
+            icon: "bi-collection",
+            disabled: checkRunning || noVideosToCheck,
+        },
+    ];
+
+    $: dryRunNote = designationPlan
+        ? designationPlan.canApply && designationPlan.blockers.length === 0
+            ? "Ready for confirmation"
+            : "Blocked"
+        : planningDesignation
+          ? "Building dry run…"
+          : "No dry run yet";
+
+    function runMoreCheck(id: string) {
+        const item = moreCheckItems.find((entry) => entry.id === id);
+        if (!item || item.disabled) return;
+        if (id === "smart") void startCheck("videos", null, "smart");
+        else if (id === "selected") void startCheck("videos", Array.from(selectedVideoIds));
+        else if (id === "all") void startCheck("videos", null, "all");
+    }
 
     function normalize(value: unknown): string {
         return String(value ?? "").trim().toLowerCase();
@@ -730,7 +778,6 @@
         selectedChannelId = channelId;
         designationPlan = null;
         designationError = "";
-        designationSuccess = "";
         planningDesignation = false;
         applyingDesignation = false;
         confirmation = "";
@@ -759,7 +806,6 @@
         if (!selectedChannelId || jobRunning(activeJob)) return;
         const channelId = selectedChannelId;
         jobError = "";
-        designationSuccess = "";
         try {
             const suffix = kind === "channel" ? "/check" : "/videos/check";
             const response = await fetch(
@@ -802,7 +848,7 @@
             }
             scheduleJobPoll(500);
         } catch (error) {
-            jobError = errorMessage(error);
+            notify(errorMessage(error), { tone: "error" });
         }
     }
 
@@ -943,7 +989,7 @@
             };
             scheduleJobPoll(500);
         } catch (error) {
-            jobError = errorMessage(error);
+            notify(errorMessage(error), { tone: "error" });
         }
     }
 
@@ -954,7 +1000,6 @@
         planningDesignation = true;
         designationPlan = null;
         designationError = "";
-        designationSuccess = "";
         confirmation = "";
         try {
             const response = await fetch(
@@ -988,7 +1033,6 @@
         const generation = ++designationGeneration;
         applyingDesignation = true;
         designationError = "";
-        designationSuccess = "";
         try {
             const response = await fetch(
                 `/api/availability/channels/${encodeURIComponent(channelId)}/designation/apply`,
@@ -1005,9 +1049,12 @@
             );
             const data = await readResponse(response);
             if (generation !== designationGeneration || channelId !== selectedChannelId) return;
-            designationSuccess = textValue(
-                data?.message,
-                "The terminated designation was applied. The media contents were not rewritten.",
+            notify(
+                textValue(
+                    data?.message,
+                    "The terminated designation was applied. The media contents were not rewritten.",
+                ),
+                { tone: "success" },
             );
             designationPlan = null;
             confirmation = "";
@@ -1162,21 +1209,42 @@
 </script>
 
 <div class="availability-page">
-    <header class="page-heading">
-        <div>
-            <h1><i class="bi bi-broadcast-pin" aria-hidden="true"></i> Availability</h1>
-            <p>Gather online evidence without changing archived media. Exact channel and video IDs are the identity boundary.</p>
-        </div>
-        <span class="page-heading__status">
+    <PageHeader
+        title="Online availability"
+        icon="bi-broadcast-pin"
+        summary="Checks whether channels and videos are still on YouTube. Checking never changes a file."
+        helpId="health.availability"
+    >
+        <svelte:fragment slot="status">
             <span class="status-dot"></span>
             {channels.length} {channels.length === 1 ? "channel" : "channels"} mapped
-        </span>
-    </header>
-
-    <div class="safety-note" role="note">
-        <i class="bi bi-shield-check" aria-hidden="true"></i>
-        <span><strong>Observation is not designation.</strong> Generic unavailability remains unknown. A folder can be relabeled only after repeated explicit evidence, review, a dry run, and typed confirmation.</span>
-    </div>
+        </svelte:fragment>
+        <svelte:fragment slot="help">
+            <p>
+                <strong>Observation is not designation.</strong> Generic unavailability remains
+                unknown. A folder can be relabeled only after repeated explicit evidence, review,
+                a dry run, and typed confirmation.
+            </p>
+            <p>
+                Checks do not download, move, or rename media. Channels and videos are matched by
+                their exact YouTube IDs.
+            </p>
+            <p>
+                Terminated designation: the dry run inventories both symlinks and real files.
+                Applying it changes the top-level channel folder name while preserving media
+                contents and link targets.
+            </p>
+            <p>
+                YouTube API corroboration is optional. It is not required and never substitutes
+                for explicit matching evidence.
+            </p>
+            <p>
+                Video folder labels: only selected metadata-backed video folders with a current
+                explicit yt-dlp reason are eligible. Existing destinations and nested layouts are
+                blocked; media and symlink targets are not rewritten.
+            </p>
+        </svelte:fragment>
+    </PageHeader>
 
     {#if channelError}
         <div class="notice notice--error" role="alert">{channelError}</div>
@@ -1210,9 +1278,9 @@
             </div>
             <div class="channel-list" role="list" aria-busy={loadingChannels}>
                 {#if loadingChannels && channels.length === 0}
-                    <div class="empty-state"><i class="bi bi-arrow-repeat spin"></i><span>Loading channel identities…</span></div>
+                    <EmptyState icon="bi-arrow-repeat spin">Loading channel identities…</EmptyState>
                 {:else if filteredChannels.length === 0}
-                    <div class="empty-state"><i class="bi bi-search"></i><span>No mapped channels match this filter.</span></div>
+                    <EmptyState icon="bi-search">No mapped channels match this filter.</EmptyState>
                 {:else}
                     {#each filteredChannels as channel (channel.channelId)}
                         {@const displayState = canonicalChannelState(channel)}
@@ -1241,10 +1309,10 @@
 
         <main class="channel-workspace">
             {#if !selectedChannel}
-                <section class="panel empty-workspace">
-                    <i class="bi bi-broadcast"></i>
-                    <h2>No channel selected</h2>
-                    <p>Select a canonical channel identity to inspect its evidence and local videos.</p>
+                <section class="panel">
+                    <EmptyState icon="bi-broadcast">
+                        No channel selected. Select a channel to see its evidence and local videos.
+                    </EmptyState>
                 </section>
             {:else}
                 <section class="panel identity-panel">
@@ -1278,26 +1346,14 @@
                             <i class="bi bi-broadcast" aria-hidden="true"></i>
                             Check channel now
                         </button>
-                        <button class="button" on:click={() => startCheck("videos", null, "smart")} disabled={jobRunning(activeJob) || (selectedChannel.localVideoCount === 0 && videoTotal === 0)}>
-                            <i class="bi bi-collection-play" aria-hidden="true"></i>
-                            Smart video check
-                        </button>
-                        <button
-                            class="button button-quiet"
-                            on:click={() => startCheck("videos", Array.from(selectedVideoIds))}
-                            disabled={jobRunning(activeJob) || selectedVideoIds.size === 0}
-                            title="Check only selected exact IDs"
-                        >
-                            <i class="bi bi-list-check" aria-hidden="true"></i>
-                            Check {selectedVideoIds.size} selected
-                        </button>
-                        <button class="button button-quiet" on:click={() => startCheck("videos", null, "all")} disabled={jobRunning(activeJob) || (selectedChannel.localVideoCount === 0 && videoTotal === 0)}>
-                            Check all
-                        </button>
+                        <RowMenu
+                            label="More checks"
+                            items={moreCheckItems}
+                            on:select={(event) => runMoreCheck(event.detail)}
+                        />
                         <label class="inline-check" title="Explicitly walk the source tree before selecting IDs; this may be slow on network storage">
                             <input type="checkbox" bind:checked={refreshInventory} /> Refresh source inventory
                         </label>
-                        <span>Checks do not download, move, or rename media.</span>
                     </div>
                 </section>
 
@@ -1346,7 +1402,7 @@
                                 <div class="evidence-fallback"><i class="bi bi-info-circle"></i> {evidenceError}</div>
                             {/if}
                             {#if selectedChannel.evidence.length === 0 && !loadingEvidence}
-                                <div class="empty-state"><i class="bi bi-journal-x"></i><span>No channel observations have been recorded.</span></div>
+                                <EmptyState icon="bi-journal-x">No channel observations have been recorded.</EmptyState>
                             {:else}
                                 {#each selectedChannel.evidence as evidence (evidence.id)}
                                     {@const signals = evidenceSignals(evidence)}
@@ -1475,10 +1531,6 @@
                                         </span>
                                     </div>
                                 {/if}
-                                <p class="eligibility-threshold__api">
-                                    <i class="bi bi-key" aria-hidden="true"></i>
-                                    YouTube API corroboration is optional{apiCorroborationEnabled ? " and configured" : " and not configured"}. It is not required and never substitutes for explicit matching evidence.
-                                </p>
                             </div>
 
                             {#if selectedChannel.terminationConfirmed || selectedChannel.designation === "terminated"}
@@ -1502,8 +1554,6 @@
                                     <span><strong>Rename action locked</strong>The server has not marked this channel as a termination candidate.</span>
                                 </div>
                             {/if}
-
-                            <p class="designation-explainer">The dry run inventories both symlinks and real files. Applying it changes the top-level channel folder name while preserving media contents and link targets.</p>
 
                             {#if selectedChannel.terminationCandidate}
                                 <button class="button" on:click={() => createDesignationPlan(false)} disabled={planningDesignation || applyingDesignation || jobRunning(activeJob)}>
@@ -1555,9 +1605,9 @@
                     {#if videoError}<div class="notice notice--error">{videoError}</div>{/if}
                     <div class="video-list" aria-busy={loadingVideos}>
                         {#if loadingVideos}
-                            <div class="empty-state"><i class="bi bi-arrow-repeat spin"></i><span>Loading local video identities…</span></div>
+                            <EmptyState icon="bi-arrow-repeat spin">Loading local video identities…</EmptyState>
                         {:else if filteredVideos.length === 0}
-                            <div class="empty-state"><i class="bi bi-camera-video-off"></i><span>No local videos match this filter.</span></div>
+                            <EmptyState icon="bi-camera-video-off">No local videos match this filter.</EmptyState>
                         {:else}
                             {#each filteredVideos as video (video.videoId)}
                                 {@const videoState = canonicalVideoState(video.state)}
@@ -1598,15 +1648,14 @@
                     {/if}
                 </section>
 
-                <section class="panel video-designation-panel" aria-labelledby="video-designation-title">
-                    <div class="panel-header">
-                        <div>
-                            <span class="eyebrow">Guarded filesystem action</span>
-                            <h2 class="section-title" id="video-designation-title"><i class="bi bi-folder-check"></i> Video folder labels</h2>
-                            <p class="section-description">Only selected metadata-backed video folders with a current explicit yt-dlp reason are eligible. Existing destinations and nested layouts are blocked; media and symlink targets are not rewritten.</p>
-                        </div>
-                        <span class="count-label">{selectedVideoIds.size} selected</span>
-                    </div>
+                <!-- Open whenever videos are selected (the only time its buttons work) or
+                     a plan, its blockers, its confirmation or an error is showing. -->
+                <Collapsible
+                    title="Video folder labels"
+                    icon="bi-folder-check"
+                    note={`${selectedVideoIds.size} selected`}
+                    open={selectedVideoIds.size > 0 || videoDesignationBusy || Boolean(videoDesignationPlan) || Boolean(videoDesignationError)}
+                >
                     <div class="identity-actions">
                         <button class="button" on:click={() => planVideoDesignation("designate")} disabled={videoDesignationBusy || selectedVideoIds.size === 0}>
                             Review reason labels
@@ -1614,6 +1663,7 @@
                         <button class="button button-quiet" on:click={() => planVideoDesignation("restore")} disabled={videoDesignationBusy || selectedVideoIds.size === 0}>
                             Review restoration
                         </button>
+                        <span>Guarded filesystem action</span>
                     </div>
                     {#if videoDesignationError}<div class="notice notice--error">{videoDesignationError}</div>{/if}
                     {#if videoDesignationPlan}
@@ -1647,19 +1697,23 @@
                             </button>
                         </div>
                     {/if}
-                </section>
+                </Collapsible>
 
-                {#if designationError || designationSuccess}
-                    <div class:notice--error={Boolean(designationError)} class="notice" role="status">{designationError || designationSuccess}</div>
+                {#if designationError}
+                    <div class="notice notice--error" role="status">{designationError}</div>
                 {/if}
 
-                {#if designationPlan}
-                    <section class="panel dry-run-panel" aria-labelledby="dry-run-title">
-                        <div class="panel-header">
-                            <div>
-                                <span class="eyebrow">{designationPlan.minimumSeparationOverridden ? "24-hour override · no changes made" : "No changes made"}</span>
-                                <h2 class="section-title" id="dry-run-title"><i class="bi bi-clipboard-data"></i> Folder designation dry run</h2>
-                            </div>
+                <!-- Open whenever a dry run is being built or is showing; it stays
+                     showing, with its confirmation, until it is applied or replaced. -->
+                <Collapsible
+                    title="Folder designation dry run"
+                    icon="bi-clipboard-data"
+                    note={dryRunNote}
+                    open={planningDesignation || Boolean(designationPlan)}
+                >
+                    {#if designationPlan}
+                        <div class="dry-run-status">
+                            <span class="eyebrow">{designationPlan.minimumSeparationOverridden ? "24-hour override · no changes made" : "No changes made"}</span>
                             <span class="state-badge state-badge--{designationPlan.canApply && designationPlan.blockers.length === 0 ? "good" : "danger"}">
                                 {designationPlan.canApply && designationPlan.blockers.length === 0 ? "Ready for confirmation" : "Blocked"}
                             </span>
@@ -1693,7 +1747,7 @@
 
                         <div class="plan-inventory">
                             {#if designationPlan.inventory.length === 0}
-                                <div class="empty-state"><i class="bi bi-inboxes"></i><span>The server did not return item-level inventory rows.</span></div>
+                                <EmptyState icon="bi-inboxes">The server did not return item-level inventory rows.</EmptyState>
                             {:else}
                                 {#each designationPlan.inventory as item}
                                     <div class="plan-inventory__row">
@@ -1716,8 +1770,14 @@
                                 {applyingDesignation ? "Applying designation…" : "Apply terminated designation"}
                             </button>
                         </div>
-                    </section>
-                {/if}
+                    {:else if planningDesignation}
+                        <EmptyState icon="bi-arrow-repeat spin">Building dry run…</EmptyState>
+                    {:else}
+                        <EmptyState icon="bi-clipboard-data">
+                            No dry run yet. Start one with "Review folder rename" under Terminated designation.
+                        </EmptyState>
+                    {/if}
+                </Collapsible>
             {/if}
         </main>
     </div>
@@ -1725,13 +1785,6 @@
 
 <style>
     .availability-page { display: grid; gap: 12px; min-width: 0; }
-    .page-heading { display: flex; min-height: 64px; align-items: center; justify-content: space-between; gap: 16px; padding: 10px 12px; border: 1px solid var(--line-soft); background: var(--surface); }
-    .page-heading h1 { display: flex; align-items: center; gap: 8px; margin: 0; font-size: 15px; font-weight: 700; }
-    .page-heading h1 i { color: var(--accent); }
-    .page-heading p { max-width: 720px; margin: 3px 0 0; color: var(--text-muted); font-size: 11px; }
-    .page-heading__status { display: inline-flex; align-items: center; gap: 7px; color: var(--text-muted); font-size: 11px; white-space: nowrap; }
-    .safety-note { display: flex; align-items: flex-start; gap: 9px; padding: 9px 11px; border: 1px solid var(--line-soft); border-left: 3px solid var(--accent); background: var(--page-deep); color: var(--text-soft); font-size: 11px; }
-    .safety-note i { margin-top: 1px; color: var(--accent); }
     .availability-layout { display: grid; grid-template-columns: minmax(250px, 310px) minmax(0, 1fr); gap: 12px; align-items: start; min-width: 0; }
     .channel-browser { position: sticky; top: 57px; display: flex; max-height: calc(100dvh - 70px); min-width: 0; flex-direction: column; overflow: hidden; }
     .channel-browser__heading { flex: none; }
@@ -1750,9 +1803,6 @@
     .channel-row code, .ucid-link code { color: var(--accent-strong); font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 10px; overflow-wrap: anywhere; }
     .channel-row__meta { display: flex; justify-content: space-between; gap: 8px; color: var(--text-muted); font-size: 9px; }
     .channel-workspace { display: grid; min-width: 0; gap: 12px; }
-    .empty-workspace { display: grid; min-height: 280px; place-items: center; align-content: center; gap: 6px; color: var(--text-muted); text-align: center; }
-    .empty-workspace > i { color: var(--accent); font-size: 28px; }
-    .empty-workspace h2, .empty-workspace p { margin: 0; }
     .identity-panel { overflow: hidden; }
     .identity-heading { display: flex; align-items: flex-start; justify-content: space-between; gap: 14px; padding: 12px; border-bottom: 1px solid var(--line-soft); background: var(--surface-raised); }
     .identity-heading__copy { min-width: 0; }
@@ -1838,9 +1888,7 @@
     .eligibility-threshold__facts dt { color: var(--text-muted); font-size: 8px; font-weight: 700; text-transform: uppercase; }
     .eligibility-threshold__facts dd { margin: 2px 0 0; color: var(--text-soft); font-size: 9px; overflow-wrap: anywhere; }
     .eligibility-threshold__facts code { color: var(--accent-strong); font-size: 9px; }
-    .eligibility-threshold__blocker, .eligibility-threshold__api { display: flex; align-items: flex-start; gap: 6px; margin: 0; color: var(--text-muted); font-size: 9px; line-height: 1.4; }
-    .eligibility-threshold__blocker { color: var(--warning); }
-    .eligibility-threshold__api i { color: var(--accent); }
+    .eligibility-threshold__blocker { display: flex; align-items: flex-start; gap: 6px; margin: 0; color: var(--warning); font-size: 9px; line-height: 1.4; }
     .designation-state { display: flex; align-items: flex-start; gap: 8px; padding: 9px; border: 1px solid var(--line-soft); background: var(--page-deep); }
     .designation-state > i { margin-top: 2px; color: var(--text-muted); }
     .designation-state--candidate { border-color: var(--warning); }
@@ -1851,7 +1899,6 @@
     .designation-state--confirmed > i { color: var(--success); }
     .designation-state span { display: grid; gap: 2px; color: var(--text-muted); font-size: 10px; }
     .designation-state strong { color: var(--text); font-size: 11px; }
-    .designation-explainer { margin: 0; color: var(--text-muted); font-size: 10px; }
     .override-explainer { margin: 0; padding: 8px 9px; border-left: 2px solid var(--warning); background: color-mix(in srgb, var(--warning) 6%, transparent); color: var(--text-muted); font-size: 10px; }
     .override-explainer strong { color: var(--warning); }
     .button-override { border-color: var(--warning); color: var(--warning); white-space: normal; }
@@ -1878,9 +1925,8 @@
     .video-row__actions time { grid-column: 1 / -1; color: var(--text-muted); font-size: 9px; text-align: right; }
     .video-row__actions a { min-height: 28px; padding: 4px 8px; }
     .video-pager { position: sticky; bottom: 0; display: flex; min-height: 45px; align-items: center; justify-content: space-between; gap: 10px; padding: 7px 10px; border-top: 1px solid var(--line); background: var(--surface-raised); color: var(--text-muted); font-size: 10px; }
-    .empty-state { display: grid; min-height: 120px; place-items: center; align-content: center; gap: 6px; padding: 16px; color: var(--text-muted); font-size: 10px; text-align: center; }
-    .empty-state i { color: var(--accent); font-size: 18px; }
-    .dry-run-panel { min-width: 0; overflow: visible; }
+    .dry-run-status { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 8px 10px; border-bottom: 1px solid var(--line-soft); }
+    .dry-run-status .eyebrow { margin-bottom: 0; }
     .rename-paths { display: grid; grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr); align-items: center; gap: 9px; padding: 10px; border-bottom: 1px solid var(--line-soft); }
     .rename-paths > div { display: grid; min-width: 0; gap: 3px; padding: 8px; border: 1px solid var(--line-soft); background: var(--page-deep); }
     .rename-paths span { color: var(--text-muted); font-size: 9px; font-weight: 700; text-transform: uppercase; }
@@ -1904,8 +1950,6 @@
     .apply-dock__copy strong { color: var(--text); font-size: 11px; }
     .apply-dock__copy code { color: var(--accent-strong); overflow-wrap: anywhere; }
     .apply-dock input { width: 100%; padding: 6px 8px; font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }
-    .spin { animation: spin .9s linear infinite; }
-    @keyframes spin { to { transform: rotate(360deg); } }
 
     @media (max-width: 1023px) {
         .channel-browser { top: calc(49px + env(safe-area-inset-top)); }
@@ -1922,12 +1966,11 @@
         .channel-list { max-height: min(320px, 46dvh); }
         .identity-actions { align-items: stretch; flex-direction: column; }
         .identity-actions > span { margin-left: 0; }
+        .identity-actions :global(.row-menu__trigger) { width: 100%; }
         .video-list { max-height: min(620px, 62dvh); }
     }
 
     @media (max-width: 600px) {
-        .page-heading { align-items: stretch; flex-direction: column; gap: 8px; }
-        .page-heading__status { white-space: normal; }
         .identity-heading { align-items: stretch; flex-direction: column; }
         .identity-heading .state-badge { width: fit-content; }
         .identity-facts { grid-template-columns: minmax(0, 1fr); }

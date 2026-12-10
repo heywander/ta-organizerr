@@ -2,6 +2,8 @@
     import { createEventDispatcher, onDestroy, onMount, tick } from "svelte";
     import RecoveredChannelRename from "./RecoveredChannelRename.svelte";
     import RecoveredVideoDetails from "./RecoveredVideoDetails.svelte";
+    import HelpNote from "./ui/HelpNote.svelte";
+    import RowMenu from "./ui/RowMenu.svelte";
     import {
         basename,
         investigationIsActive,
@@ -123,6 +125,10 @@
     let existingTargetComponent = "";
     let attachPlan: Record<string, any> | null = null;
     let attachConfirmation = "";
+    // Both pairing failures (dry run and attach) start their message with this.
+    const ATTACH_ERROR_PREFIX = "Existing Target folder could not be";
+    // Whether the pairing section is open; follows the <details> element.
+    let pairingOpen = false;
 
     function asRecord(value: unknown): Record<string, unknown> {
         return value && typeof value === "object" && !Array.isArray(value)
@@ -436,7 +442,7 @@
                 notice = text(attachPlan.message, "Choose the exact existing Target folder.");
             }
         } catch (value) {
-            error = `Existing Target folder could not be reconciled: ${messageFrom(value)}`;
+            error = `${ATTACH_ERROR_PREFIX} reconciled: ${messageFrom(value)}`;
         } finally {
             actionBusy = false;
         }
@@ -464,10 +470,17 @@
             await loadCase(investigation.id, true);
             await moveTo("inspect");
         } catch (value) {
-            error = `Existing Target folder could not be attached: ${messageFrom(value)}`;
+            error = `${ATTACH_ERROR_PREFIX} attached: ${messageFrom(value)}`;
         } finally {
             actionBusy = false;
         }
+    }
+
+    function handlePairingToggle(event: Event) {
+        const details = event.currentTarget as HTMLDetailsElement;
+        // Nothing that is waiting for a decision may be folded away.
+        if (pairingPending && !details.open) details.open = true;
+        pairingOpen = details.open;
     }
 
     async function startInspection(rescan = false) {
@@ -943,6 +956,96 @@
                 title: item.filename,
             },
         });
+    }
+
+    type MenuEntry = {
+        id: string;
+        label: string;
+        icon?: string;
+        disabled?: boolean;
+        href?: string;
+        external?: boolean;
+    };
+
+    // The "More" menu on a review card: everything except Preview and the
+    // decision buttons. Each list keeps the conditions its buttons had.
+    function reviewMenuItems(
+        item: RecoveredChannelItem,
+        bucket: "likely" | "review",
+        _repairBusy = referenceRepairBusy,
+    ) {
+        const menu: MenuEntry[] = [
+            {
+                id: "listen",
+                label: "Listen",
+                icon: "bi-headphones",
+                disabled: !item.path,
+            },
+        ];
+        const hasRepairHistory = numeric(item.reference_repair_count) > 0;
+        if (bucket === "likely") {
+            if (hasRepairHistory) {
+                menu.push({
+                    id: "repair",
+                    label: "Repair history",
+                    icon: "bi-clock-history",
+                    disabled: _repairBusy,
+                });
+            }
+        } else if (itemEligibleForReferenceRepair(item) || hasRepairHistory) {
+            menu.push({
+                id: "repair",
+                label: itemEligibleForReferenceRepair(item)
+                    ? "Reference repair"
+                    : "Repair history",
+                icon: "bi-tools",
+                disabled: _repairBusy,
+            });
+        }
+        menu.push({
+            id: "wayback",
+            label: "Look for the video title in Wayback",
+            icon: "bi-search",
+            href: `https://web.archive.org/web/*/https://www.youtube.com/watch?v=${encodeURIComponent(item.video_id)}`,
+            external: true,
+        });
+        return menu;
+    }
+
+    function runReviewMenuAction(item: RecoveredChannelItem, action: string) {
+        if (action === "listen") openPreview(item, "audio");
+        else if (action === "repair") void openReferenceRepair(item);
+    }
+
+    // A published link's "More" menu: what is left once the main button
+    // (repair when it is offered, otherwise preview) is taken out.
+    function publishedMenuItems(
+        item: RecoveredChannelItem,
+        _repairBusy = referenceRepairBusy,
+    ) {
+        const menu: MenuEntry[] = [];
+        if (canRepairPublishedLink(item)) {
+            menu.push({
+                id: "preview",
+                label: "Preview source",
+                icon: "bi-play-circle",
+                disabled: !item.path,
+            });
+        }
+        if (numeric(item.reference_repair_count) > 0) {
+            menu.push({
+                id: "repair",
+                label: "Repair history / restore",
+                icon: "bi-clock-history",
+                disabled: _repairBusy,
+            });
+        }
+        return menu;
+    }
+
+    function runPublishedMenuAction(item: RecoveredChannelItem, action: string) {
+        if (action === "preview") openPreview(item, "video");
+        else if (action === "repair") void openReferenceRepair(item);
     }
 
     function repairPath(suffix = ""): string {
@@ -1626,6 +1729,14 @@
         ["remaining_finished"],
         completedCount,
     );
+    // The pairing section may not be folded away while it shows a dry run, a
+    // candidate list or a typed confirmation (all three need attachPlan), while
+    // a request started from the open section is still running, or while one of
+    // its errors is on screen.
+    $: pairingPending =
+        attachPlan !== null ||
+        (actionBusy && pairingOpen) ||
+        Boolean(error?.startsWith(ATTACH_ERROR_PREFIX));
     $: hasMoreItems = items.length < itemsTotal;
     $: organizationRunning =
         activeJobKind === "organize" &&
@@ -1702,7 +1813,11 @@
                     <div>
                         <span class="step-eyebrow">Step 1</span>
                         <h3 bind:this={stepHeading} tabindex="-1" id="workflow-channel-heading">Name the recovered channel</h3>
-                        <p>The raw source channel ID remains attached to every investigation record.</p>
+                        <HelpNote id="recovery.workflow.channel">
+                            <p>The raw source channel ID remains attached to every investigation record.</p>
+                            <p>To find the channel name, open a saved page from before the metadata was lost and copy the name, or enter a name you choose. Archive coverage varies; every video link keeps its original ID in its name.</p>
+                            <p>Enter only the human-readable name. The server adds [Recovered]. Videos are linked by their original IDs, such as 8jaoFHJ0SQE.mp4, unless you give them a title during review. Both the channel and its videos can be renamed later.</p>
+                        </HelpNote>
                     </div>
                 </header>
 
@@ -1719,7 +1834,6 @@
                             <a href={`https://www.youtube.com/channel/${encodeURIComponent(sourceChannelId)}`} target="_blank" rel="noopener noreferrer">Open YouTube channel ↗</a>
                             <a href={`https://web.archive.org/web/*/https://www.youtube.com/channel/${encodeURIComponent(sourceChannelId)}`} target="_blank" rel="noopener noreferrer">Find channel in Wayback ↗</a>
                         </div>
-                        <p>Open a saved page from before the metadata was lost and copy the channel name below, or enter a name you choose. Archive coverage varies; every video link keeps its original ID in its name.</p>
                     </div>
 
                     <label for="recovered-channel-name">Recovered channel name</label>
@@ -1732,7 +1846,6 @@
                         placeholder="The Oversphere"
                         disabled={actionBusy}
                     />
-                    <p class="field-help">Enter only the human-readable name. The server adds [Recovered]. Videos are linked by their original IDs, such as 8jaoFHJ0SQE.mp4, unless you give them a title during review. Both the channel and its videos can be renamed later.</p>
 
                     <div class="target-preview">
                         <span>Target folder preview</span>
@@ -1741,75 +1854,74 @@
                     </div>
                 </div>
 
-                <section class="legacy-attach" aria-labelledby="legacy-attach-heading">
-                    <div>
-                        <span class="step-eyebrow">Existing archive edge case</span>
-                        <h4 id="legacy-attach-heading">Pair an existing Target channel folder</h4>
+                <details class="legacy-attach" open={pairingOpen || pairingPending} on:toggle={handlePairingToggle}>
+                    <summary>Pair with a channel folder that already exists</summary>
+                    <div class="legacy-attach-body">
                         <p>Use this when human-readable video folders and symlinks already exist, but TubeArchivist metadata does not. Detection uses exact symlink targets—not folder or title resemblance.</p>
-                    </div>
-                    <label for="existing-target-component">Exact Target folder name <small>(optional for auto-detect)</small></label>
-                    <div class="legacy-attach-controls">
-                        <input
-                            id="existing-target-component"
-                            bind:value={existingTargetComponent}
-                            placeholder="Western Decline"
-                            autocomplete="off"
-                            spellcheck="false"
-                            disabled={actionBusy}
-                            on:input={() => { attachPlan = null; attachConfirmation = ""; }}
-                        />
-                        <button type="button" on:click={() => buildExistingTargetPlan()} disabled={actionBusy}>
-                            <i class="bi bi-diagram-3" aria-hidden="true"></i>
-                            {actionBusy ? "Scanning…" : existingTargetComponent.trim() ? "Build attach dry run" : "Auto-detect folder"}
-                        </button>
-                    </div>
+                        <label for="existing-target-component">Exact Target folder name <small>(optional for auto-detect)</small></label>
+                        <div class="legacy-attach-controls">
+                            <input
+                                id="existing-target-component"
+                                bind:value={existingTargetComponent}
+                                placeholder="Western Decline"
+                                autocomplete="off"
+                                spellcheck="false"
+                                disabled={actionBusy}
+                                on:input={() => { attachPlan = null; attachConfirmation = ""; }}
+                            />
+                            <button type="button" on:click={() => buildExistingTargetPlan()} disabled={actionBusy}>
+                                <i class="bi bi-diagram-3" aria-hidden="true"></i>
+                                {actionBusy ? "Scanning…" : existingTargetComponent.trim() ? "Build attach dry run" : "Auto-detect folder"}
+                            </button>
+                        </div>
 
-                    {#if attachPlan && text(attachPlan.status) === "selection_required"}
-                        <div class="attach-candidates">
-                            <strong>Exact-link candidates</strong>
-                            {#if Array.isArray(attachPlan.candidates) && attachPlan.candidates.length}
-                                {#each attachPlan.candidates as candidate}
-                                    <button type="button" on:click={() => { existingTargetComponent = text(candidate.target_component); void buildExistingTargetPlan(existingTargetComponent); }} disabled={actionBusy}>
-                                        <span>{text(candidate.target_component)}</span>
-                                        <small>{numeric(candidate.exact_unique_links) + numeric(candidate.already_tracked_links)} exact links · {numeric(candidate.source_only)} source-only</small>
-                                    </button>
-                                {/each}
-                            {:else}
-                                <p>No Target folder contained an exact symlink target for this raw channel ID. Enter the exact folder name to inspect it directly.</p>
-                            {/if}
-                        </div>
-                    {:else if attachPlan && text(attachPlan.status) === "ready"}
-                        {@const counts = asRecord(attachPlan.counts)}
-                        <div class="attach-summary" role="status">
-                            <dl>
-                                <div><dt>Raw source videos</dt><dd>{numeric(counts.source_total)}</dd></div>
-                                <div><dt>Existing exact links</dt><dd>{numeric(counts.exact_unique_links)}</dd></div>
-                                <div class:attention={numeric(counts.source_only) > 0}><dt>Source-only / unaccounted</dt><dd>{numeric(counts.source_only)}</dd></div>
-                                <div><dt>Already tracked</dt><dd>{numeric(counts.already_tracked)}</dd></div>
-                                <div><dt>Unrelated real files</dt><dd>{numeric(counts.real_media) + numeric(counts.unrelated_files)}</dd></div>
-                                <div class:attention={numeric(counts.ambiguous) + numeric(counts.broken_links) > 0}><dt>Ambiguous or broken</dt><dd>{numeric(counts.ambiguous) + numeric(counts.broken_links)}</dd></div>
-                            </dl>
-                            {#if Array.isArray(attachPlan.source_only) && attachPlan.source_only.length}
-                                <details open>
-                                    <summary>Source-only videos ({attachPlan.source_only.length})</summary>
-                                    <ul>
-                                        {#each attachPlan.source_only as missing}
-                                            <li><code>{text(missing.video_id)}</code><span>{text(missing.filename)}</span></li>
-                                        {/each}
-                                    </ul>
-                                </details>
-                            {/if}
-                            <p><strong>Filesystem changes: none.</strong> Applying records proven ownership of unique exact links; it does not rename, move, delete, replace, or create media.</p>
-                            <label for="attach-confirmation">Type <code>{text(attachPlan.confirmation)}</code> to attach</label>
-                            <div class="legacy-attach-controls">
-                                <input id="attach-confirmation" bind:value={attachConfirmation} autocomplete="off" spellcheck="false" disabled={actionBusy} />
-                                <button class="primary-action" type="button" on:click={applyExistingTargetPlan} disabled={actionBusy || attachConfirmation !== text(attachPlan.confirmation)}>
-                                    Attach existing folder
-                                </button>
+                        {#if attachPlan && text(attachPlan.status) === "selection_required"}
+                            <div class="attach-candidates">
+                                <strong>Exact-link candidates</strong>
+                                {#if Array.isArray(attachPlan.candidates) && attachPlan.candidates.length}
+                                    {#each attachPlan.candidates as candidate}
+                                        <button type="button" on:click={() => { existingTargetComponent = text(candidate.target_component); void buildExistingTargetPlan(existingTargetComponent); }} disabled={actionBusy}>
+                                            <span>{text(candidate.target_component)}</span>
+                                            <small>{numeric(candidate.exact_unique_links) + numeric(candidate.already_tracked_links)} exact links · {numeric(candidate.source_only)} source-only</small>
+                                        </button>
+                                    {/each}
+                                {:else}
+                                    <p>No Target folder contained an exact symlink target for this raw channel ID. Enter the exact folder name to inspect it directly.</p>
+                                {/if}
                             </div>
-                        </div>
-                    {/if}
-                </section>
+                        {:else if attachPlan && text(attachPlan.status) === "ready"}
+                            {@const counts = asRecord(attachPlan.counts)}
+                            <div class="attach-summary" role="status">
+                                <dl>
+                                    <div><dt>Raw source videos</dt><dd>{numeric(counts.source_total)}</dd></div>
+                                    <div><dt>Existing exact links</dt><dd>{numeric(counts.exact_unique_links)}</dd></div>
+                                    <div class:attention={numeric(counts.source_only) > 0}><dt>Source-only / unaccounted</dt><dd>{numeric(counts.source_only)}</dd></div>
+                                    <div><dt>Already tracked</dt><dd>{numeric(counts.already_tracked)}</dd></div>
+                                    <div><dt>Unrelated real files</dt><dd>{numeric(counts.real_media) + numeric(counts.unrelated_files)}</dd></div>
+                                    <div class:attention={numeric(counts.ambiguous) + numeric(counts.broken_links) > 0}><dt>Ambiguous or broken</dt><dd>{numeric(counts.ambiguous) + numeric(counts.broken_links)}</dd></div>
+                                </dl>
+                                {#if Array.isArray(attachPlan.source_only) && attachPlan.source_only.length}
+                                    <details open>
+                                        <summary>Source-only videos ({attachPlan.source_only.length})</summary>
+                                        <ul>
+                                            {#each attachPlan.source_only as missing}
+                                                <li><code>{text(missing.video_id)}</code><span>{text(missing.filename)}</span></li>
+                                            {/each}
+                                        </ul>
+                                    </details>
+                                {/if}
+                                <p><strong>Filesystem changes: none.</strong> Applying records proven ownership of unique exact links; it does not rename, move, delete, replace, or create media.</p>
+                                <label for="attach-confirmation">Type <code>{text(attachPlan.confirmation)}</code> to attach</label>
+                                <div class="legacy-attach-controls">
+                                    <input id="attach-confirmation" bind:value={attachConfirmation} autocomplete="off" spellcheck="false" disabled={actionBusy} />
+                                    <button class="primary-action" type="button" on:click={applyExistingTargetPlan} disabled={actionBusy || attachConfirmation !== text(attachPlan.confirmation)}>
+                                        Attach existing folder
+                                    </button>
+                                </div>
+                            </div>
+                        {/if}
+                    </div>
+                </details>
 
                 <footer class="step-actions">
                     <button class="primary-action" type="button" on:click={createCase} disabled={!targetChannelName.trim() || actionBusy}>
@@ -1824,7 +1936,10 @@
                     <div>
                         <span class="step-eyebrow">Step 2</span>
                         <h3 bind:this={stepHeading} tabindex="-1" id="workflow-inspect-heading">Inspect every source video</h3>
-                        <p>Strict sequential decoding checks container and codec integrity without modifying the source.</p>
+                        <HelpNote id="recovery.workflow.inspect">
+                            <p>Strict sequential decoding checks container and codec integrity without modifying the source.</p>
+                            <p>A clean decode checks whether streams can be read. It cannot prove that a picture or soundtrack has no subtle historical distortion, so preview remains the final human check.</p>
+                        </HelpNote>
                     </div>
                 </header>
 
@@ -1855,11 +1970,6 @@
                                     <span>{Math.round(jobProgress())}% of the current background job. It keeps running if you close this window.</span>
                                 {/if}
                             </div>
-                        </div>
-                    {:else}
-                        <div class="inspection-explanation">
-                            <i class="bi bi-shield-check" aria-hidden="true"></i>
-                            <p>A clean decode checks whether streams can be read. It cannot prove that a picture or soundtrack has no subtle historical distortion, so preview remains the final human check.</p>
                         </div>
                     {/if}
 
@@ -1897,7 +2007,11 @@
                     <div>
                         <span class="step-eyebrow">Step 3</span>
                         <h3 bind:this={stepHeading} tabindex="-1" id="workflow-review-heading">Review condition and choose what to publish</h3>
-                        <p>Approve videos individually, or explicitly prepare every eligible Likely usable video. Held videos always remain for later work.</p>
+                        <HelpNote id="recovery.workflow.review">
+                            <p>Approve videos individually, or explicitly prepare every eligible Likely usable video. Held videos always remain for later work.</p>
+                            <p>“No decoder errors found” does not guarantee visual or audible authenticity. Watch or listen before approving when identity or quality is uncertain.</p>
+                            <p>Expected full duration is optional. Saving or clearing this baseline resets the prior diagnosis and approval for that video. Reinspection is required.</p>
+                        </HelpNote>
                     </div>
                     <div class="decision-summary" aria-live="polite">
                         <strong>{approvedCount} approved</strong>
@@ -1907,7 +2021,7 @@
 
                 <div class="integrity-limit" role="note">
                     <i class="bi bi-eye" aria-hidden="true"></i>
-                    <span><strong>Automated evidence is only a triage aid.</strong> “No decoder errors found” does not guarantee visual or audible authenticity. Watch or listen before approving when identity or quality is uncertain.</span>
+                    <span><strong>Automated evidence is only a triage aid.</strong> Watch or listen before approving.</span>
                 </div>
 
                 <div class="mobile-bucket-tabs" role="group" aria-label="Choose condition list">
@@ -2005,7 +2119,6 @@
                                         <h5 id={`recovered-item-${item.id}`}>{item.filename || item.video_id}</h5>
                                         <code>{item.video_id}</code>
                                     </div>
-                                    <a class="video-archive-link" href={`https://web.archive.org/web/*/https://www.youtube.com/watch?v=${encodeURIComponent(item.video_id)}`} target="_blank" rel="noopener noreferrer">Look for the video title in Wayback ↗</a>
                                     {#if investigation?.id}
                                         <RecoveredVideoDetails caseId={investigation.id} {item} disabled={actionBusy || Boolean(activeJob && !terminalJobStatuses.has(jobStatus(activeJob)))} on:saved={handleVideoDetailsSaved} />
                                     {/if}
@@ -2039,7 +2152,7 @@
                                                 placeholder="10:00 or 600 seconds"
                                                 value={expectedDurationInput(item)}
                                                 aria-invalid={Boolean(expectedDurationErrors[item.id])}
-                                                aria-describedby={`expected-duration-help-${item.id}${expectedDurationErrors[item.id] ? ` expected-duration-error-${item.id}` : ""}`}
+                                                aria-describedby={expectedDurationErrors[item.id] ? `expected-duration-error-${item.id}` : undefined}
                                                 on:input={(event) => setExpectedDurationDraft(item.id, event.currentTarget.value)}
                                                 on:keydown={(event) => {
                                                     if (event.key === "Enter") {
@@ -2054,17 +2167,17 @@
                                             {/if}
                                             <button type="button" on:click={() => saveExpectedDuration(item, true)} disabled={updatingItemIds.has(item.id) || !item.expected_duration_seconds}>Clear</button>
                                         </div>
-                                        <p id={`expected-duration-help-${item.id}`}>Saving or clearing this baseline resets the prior diagnosis and approval. Reinspection is required.</p>
                                         {#if expectedDurationErrors[item.id]}
                                             <p id={`expected-duration-error-${item.id}`} class="duration-editor-error" role="alert">{expectedDurationErrors[item.id]}</p>
                                         {/if}
                                     </div>
                                     <div class="media-actions">
                                         <button type="button" on:click={() => openPreview(item, "video")} disabled={!item.path}><i class="bi bi-play-circle" aria-hidden="true"></i> Preview</button>
-                                        <button type="button" on:click={() => openPreview(item, "audio")} disabled={!item.path}><i class="bi bi-headphones" aria-hidden="true"></i> Listen</button>
-                                        {#if numeric(item.reference_repair_count) > 0}
-                                            <button type="button" on:click={() => openReferenceRepair(item)} disabled={referenceRepairBusy}><i class="bi bi-clock-history" aria-hidden="true"></i> Repair history</button>
-                                        {/if}
+                                        <RowMenu
+                                            items={reviewMenuItems(item, "likely", referenceRepairBusy)}
+                                            ariaLabel={`More actions for ${item.filename || item.video_id}`}
+                                            on:select={(event) => runReviewMenuAction(item, event.detail)}
+                                        />
                                     </div>
                                     <div class="decision-actions" aria-label={`Decision for ${item.filename || item.video_id}`}>
                                         <button
@@ -2104,7 +2217,9 @@
                                     <div>
                                         <span class="step-eyebrow">UNTRUNC reference repair</span>
                                         <h5 id="reference-repair-heading">{repairDamaged.filename || repairDamaged.video_id}</h5>
-                                        <p>A healthy video supplies container and track structure only. It does not donate or reconstruct missing pictures or audio.</p>
+                                        <HelpNote id="recovery.workflow.repair">
+                                            <p>A healthy video supplies container and track structure only. It does not donate or reconstruct missing pictures or audio.</p>
+                                        </HelpNote>
                                     </div>
                                     <button type="button" aria-label="Close reference repair" on:click={closeReferenceRepair}><i class="bi bi-x-lg" aria-hidden="true"></i></button>
                                 </header>
@@ -2259,7 +2374,6 @@
                                         <h5 id={`recovered-item-${item.id}`}>{item.filename || item.video_id}</h5>
                                         <code>{item.video_id}</code>
                                     </div>
-                                    <a class="video-archive-link" href={`https://web.archive.org/web/*/https://www.youtube.com/watch?v=${encodeURIComponent(item.video_id)}`} target="_blank" rel="noopener noreferrer">Look for the video title in Wayback ↗</a>
                                     {#if investigation?.id}
                                         <RecoveredVideoDetails caseId={investigation.id} {item} disabled={actionBusy || Boolean(activeJob && !terminalJobStatuses.has(jobStatus(activeJob)))} on:saved={handleVideoDetailsSaved} />
                                     {/if}
@@ -2271,7 +2385,7 @@
                                     <p class="stream-summary">{streamSummary(item)}</p>
                                     <code class="source-path">{item.path}</code>
                                     {#if itemFindings(item).length}
-                                        <details open>
+                                        <details>
                                             <summary>Inspection details ({itemFindings(item).length})</summary>
                                             <ul>{#each itemFindings(item) as finding}<li>{finding}</li>{/each}</ul>
                                         </details>
@@ -2293,7 +2407,7 @@
                                                 placeholder="10:00 or 600 seconds"
                                                 value={expectedDurationInput(item)}
                                                 aria-invalid={Boolean(expectedDurationErrors[item.id])}
-                                                aria-describedby={`expected-duration-help-${item.id}${expectedDurationErrors[item.id] ? ` expected-duration-error-${item.id}` : ""}`}
+                                                aria-describedby={expectedDurationErrors[item.id] ? `expected-duration-error-${item.id}` : undefined}
                                                 on:input={(event) => setExpectedDurationDraft(item.id, event.currentTarget.value)}
                                                 on:keydown={(event) => {
                                                     if (event.key === "Enter") {
@@ -2308,17 +2422,17 @@
                                             {/if}
                                             <button type="button" on:click={() => saveExpectedDuration(item, true)} disabled={updatingItemIds.has(item.id) || !item.expected_duration_seconds}>Clear</button>
                                         </div>
-                                        <p id={`expected-duration-help-${item.id}`}>Saving or clearing this baseline resets the prior diagnosis and approval. Reinspection is required.</p>
                                         {#if expectedDurationErrors[item.id]}
                                             <p id={`expected-duration-error-${item.id}`} class="duration-editor-error" role="alert">{expectedDurationErrors[item.id]}</p>
                                         {/if}
                                     </div>
                                     <div class="media-actions">
                                         <button type="button" on:click={() => openPreview(item, "video")} disabled={!item.path}><i class="bi bi-play-circle" aria-hidden="true"></i> Preview</button>
-                                        <button type="button" on:click={() => openPreview(item, "audio")} disabled={!item.path}><i class="bi bi-headphones" aria-hidden="true"></i> Listen</button>
-                                        {#if itemEligibleForReferenceRepair(item) || numeric(item.reference_repair_count) > 0}
-                                            <button type="button" on:click={() => openReferenceRepair(item)} disabled={referenceRepairBusy}><i class="bi bi-tools" aria-hidden="true"></i> {itemEligibleForReferenceRepair(item) ? "Reference repair" : "Repair history"}</button>
-                                        {/if}
+                                        <RowMenu
+                                            items={reviewMenuItems(item, "review", referenceRepairBusy)}
+                                            ariaLabel={`More actions for ${item.filename || item.video_id}`}
+                                            on:select={(event) => runReviewMenuAction(item, event.detail)}
+                                        />
                                     </div>
                                     <div class="decision-actions" aria-label={`Decision for ${item.filename || item.video_id}`}>
                                         <button
@@ -2378,7 +2492,10 @@
                     <div>
                         <span class="step-eyebrow">Step 4</span>
                         <h3 bind:this={stepHeading} tabindex="-1" id="workflow-plan-heading">{plan?.scope === "likely_usable" ? "Review the likely-only managed-link plan" : "Review the approved-video managed-link plan"}</h3>
-                        <p>{plan?.scope === "likely_usable" ? "This dry run is scoped to eligible clear/minimal, non-held videos across the whole investigation." : "This dry run is scoped to your individually approved videos."} Source files remain where they are.</p>
+                        <HelpNote id="recovery.workflow.organize">
+                            <p>{plan?.scope === "likely_usable" ? "This dry run is scoped to eligible clear/minimal, non-held videos across the whole investigation." : "This dry run is scoped to your individually approved videos."} Source files remain where they are.</p>
+                            <p>Organization creates links only. It does not move, replace, transcode, or delete source media.</p>
+                        </HelpNote>
                     </div>
                 </header>
 
@@ -2410,7 +2527,7 @@
 
                     <div class="source-preserved" role="note">
                         <i class="bi bi-shield-check" aria-hidden="true"></i>
-                        <div><strong>Source archive preserved</strong><span>Organization creates links only. It does not move, replace, transcode, or delete source media.</span></div>
+                        <div><strong>Source archive preserved</strong><span>Organization creates links only.</span></div>
                     </div>
 
                     <div class="plan-list">
@@ -2451,7 +2568,10 @@
                     <div>
                         <span class="step-eyebrow">Published / link health</span>
                         <h3 bind:this={stepHeading} tabindex="-1" id="workflow-complete-heading">Recovered channel publication health</h3>
-                        <p>Published links are checked against their exact immutable source. Only an absent, server-authorized link can be repaired here.</p>
+                        <HelpNote id="recovery.workflow.organize">
+                            <p>Published links are checked against their exact immutable source. Only an absent, server-authorized link can be repaired here.</p>
+                            <p>Automatic repair is restricted to exact <code>missing</code> + <code>repairable</code> server states.</p>
+                        </HelpNote>
                     </div>
                 </header>
 
@@ -2502,7 +2622,7 @@
                     <header>
                         <div>
                             <h4 id="published-health-heading">Published links</h4>
-                            <p>{publishedItems.length} loaded · automatic repair is restricted to exact <code>missing</code> + <code>repairable</code> server states.</p>
+                            <p>{publishedItems.length} loaded</p>
                         </div>
                     </header>
                     <div class="published-link-list">
@@ -2538,16 +2658,20 @@
                                     <div class="published-link-path published-link-path--danger"><span>Database owner</span><code>{item.database_owner_error}</code></div>
                                 {/if}
                                 <div class="published-link-actions">
-                                    <button type="button" on:click={() => openPreview(item, "video")} disabled={!item.path}><i class="bi bi-play-circle" aria-hidden="true"></i> Preview source</button>
-                                    {#if numeric(item.reference_repair_count) > 0}
-                                        <button type="button" on:click={() => openReferenceRepair(item)} disabled={referenceRepairBusy}><i class="bi bi-clock-history" aria-hidden="true"></i> Repair history / restore</button>
-                                    {/if}
                                     {#if canRepairPublishedLink(item)}
                                         <button class="primary-action" type="button" on:click={() => repairPublishedLink(item)} disabled={repairingItemIds.has(item.id)}>
                                             <i class="bi bi-link-45deg" aria-hidden="true"></i>
                                             {repairingItemIds.has(item.id) ? "Repairing…" : "Repair missing link"}
                                         </button>
-                                    {:else if item.link_status !== "healthy"}
+                                    {:else}
+                                        <button type="button" on:click={() => openPreview(item, "video")} disabled={!item.path}><i class="bi bi-play-circle" aria-hidden="true"></i> Preview source</button>
+                                    {/if}
+                                    <RowMenu
+                                        items={publishedMenuItems(item, referenceRepairBusy)}
+                                        ariaLabel={`More actions for ${item.filename || item.video_id}`}
+                                        on:select={(event) => runPublishedMenuAction(item, event.detail)}
+                                    />
+                                    {#if !canRepairPublishedLink(item) && item.link_status !== "healthy"}
                                         <span class="automatic-repair-blocked"><i class="bi bi-shield-lock" aria-hidden="true"></i> Automatic repair blocked</span>
                                     {/if}
                                 </div>
@@ -2576,11 +2700,9 @@
 
 <style>
     .archive-lookup { display: grid; gap: 8px; padding: 12px; border: 1px solid var(--rule, var(--line)); font-size: 12px; }
-    .archive-lookup p { margin: 0; color: var(--muted, var(--text-muted)); line-height: 1.5; }
     .archive-links { display: flex; flex-wrap: wrap; gap: 12px; }
-    .archive-links a, .video-archive-link { color: var(--accent); overflow-wrap: anywhere; }
-    .archive-links a:focus-visible, .video-archive-link:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
-    .video-archive-link { display: inline-block; margin-bottom: 8px; font-size: 11px; }
+    .archive-links a { color: var(--accent); overflow-wrap: anywhere; }
+    .archive-links a:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
     .channel-rename-slot { width: min(920px, calc(100% - 20px)); margin: 2px auto 8px; }
 
     .channel-workflow {
@@ -2672,7 +2794,6 @@
     .step-panel > header { display: flex; min-height: 55px; align-items: center; justify-content: space-between; gap: 12px; padding: 8px 10px; background: var(--surface, #434b3c); border-bottom: 1px solid var(--rule-dim, var(--line-soft)); }
     .step-eyebrow { display: block; color: var(--muted, var(--text-muted)); font-size: 9px; font-weight: 700; letter-spacing: .05em; text-transform: uppercase; }
     .step-panel h3 { margin: 2px 0 0; font-size: 14px; }
-    .step-panel > header p { margin: 2px 0 0; color: var(--muted, var(--text-muted)); font-size: 10px; }
 
     .workflow-empty { display: grid; min-height: 230px; place-items: center; align-content: center; gap: 5px; color: var(--muted, var(--text-muted)); text-align: center; }
     .workflow-empty > i { font-size: 24px; }
@@ -2682,7 +2803,6 @@
     .channel-form { display: grid; width: min(680px, calc(100% - 20px)); margin: 10px auto; gap: 6px; padding: 12px; background: var(--surface, #434b3c); border: 1px solid var(--rule-dim, var(--line-soft)); }
     .channel-form label { color: var(--text-secondary, var(--text-soft)); font-size: 11px; font-weight: 700; }
     .channel-form input { width: 100%; min-height: 36px; padding: 7px 9px; color: var(--text); background: var(--frame, var(--page-deep)); border: 1px solid var(--rule, var(--line)); border-radius: 0; }
-    .field-help { margin: 0 0 5px; color: var(--muted, var(--text-muted)); font-size: 10px; }
     .source-identity,
     .target-preview { display: grid; gap: 3px; padding: 8px; background: var(--frame, var(--page-deep)); border: 1px solid var(--rule-dim, var(--line-soft)); }
     .source-identity { margin-bottom: 5px; }
@@ -2693,8 +2813,9 @@
     .source-identity small,
     .target-preview small { color: var(--muted, var(--text-muted)); font-size: 10px; }
 
-    .legacy-attach { display: grid; width: min(680px, calc(100% - 20px)); margin: 0 auto 10px; gap: 8px; padding: 12px; background: var(--surface, #434b3c); border: 1px solid var(--rule-dim, var(--line-soft)); }
-    .legacy-attach h4 { margin: 2px 0 3px; font-size: 13px; }
+    .legacy-attach { width: min(680px, calc(100% - 20px)); margin: 0 auto 10px; padding: 12px; background: var(--surface, #434b3c); border: 1px solid var(--rule-dim, var(--line-soft)); }
+    .legacy-attach > summary { cursor: pointer; font-size: 12px; font-weight: 700; }
+    .legacy-attach-body { display: grid; gap: 8px; margin-top: 8px; }
     .legacy-attach p { margin: 0; color: var(--muted, var(--text-muted)); font-size: 10px; line-height: 1.45; }
     .legacy-attach label { color: var(--text-secondary, var(--text-soft)); font-size: 11px; font-weight: 700; }
     .legacy-attach label small { color: var(--muted, var(--text-muted)); font-weight: 400; }
@@ -2730,7 +2851,6 @@
     .inspection-progress > span { color: var(--text-secondary, var(--text-soft)); font-size: 12px; font-weight: 700; }
     .inspection-summary progress { width: 100%; height: 12px; accent-color: var(--accent); }
     .active-work,
-    .inspection-explanation,
     .source-preserved,
     .organization-running { display: flex; align-items: flex-start; gap: 8px; padding: 8px; color: var(--text-secondary, var(--text-soft)); background: var(--frame, var(--page-deep)); border: 1px solid var(--rule-dim, var(--line-soft)); }
     .active-work i,
@@ -2744,7 +2864,6 @@
     .active-work span,
     .source-preserved span,
     .organization-running span { color: var(--muted, var(--text-muted)); font-size: 10px; }
-    .inspection-explanation p { margin: 0; font-size: 10px; }
     .inspection-counts,
     .completion-counts { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); margin: 0; border: 1px solid var(--rule-dim, var(--line-soft)); }
     .inspection-counts div,
@@ -2797,9 +2916,7 @@
     .reference-repair-panel > header { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; padding: 0 0 9px; border-bottom: 1px solid var(--rule-dim, var(--line-soft)); }
     .reference-repair-panel > header > div { min-width: 0; }
     .reference-repair-panel > header h5 { margin: 3px 0; font-size: 13px; }
-    .reference-repair-panel > header h5,
-    .reference-repair-panel > header p { overflow-wrap: anywhere; }
-    .reference-repair-panel > header p { max-width: 680px; margin: 0; color: var(--muted, var(--text-muted)); font-size: 10px; line-height: 1.45; }
+    .reference-repair-panel > header h5 { overflow-wrap: anywhere; }
     .reference-selector { display: grid; gap: 7px; }
     .reference-selector label { font-size: 10px; font-weight: 700; }
     .reference-selector select { width: 100%; min-width: 0; }
@@ -2869,7 +2986,7 @@
     .dirty-duration-warning { display: flex; align-items: flex-start; gap: 7px; margin: 0 8px 8px; padding: 8px; color: var(--warning-text, var(--text)); background: var(--warning-surface, var(--surface)); border: 1px solid var(--warning); font-size: 10px; }
     .dirty-duration-warning i { flex: 0 0 auto; color: var(--warning); }
     .dirty-duration-warning span { min-width: 0; overflow-wrap: anywhere; }
-    .media-actions,
+    .media-actions { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 5px; }
     .decision-actions { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 5px; }
     .media-actions button,
     .decision-actions button { width: 100%; min-width: 0; padding-inline: 5px; font-size: 9px; }
@@ -2954,9 +3071,6 @@
     .published-link-actions { display: flex; align-items: center; justify-content: flex-end; gap: 6px; padding-top: 4px; }
     .automatic-repair-blocked { display: inline-flex; min-height: 30px; align-items: center; gap: 5px; color: var(--danger-text, #f0d7cf); font-size: 9px; }
 
-    .spin { animation: workflow-spin .8s linear infinite; }
-    @keyframes workflow-spin { to { transform: rotate(360deg); } }
-
     @media (max-width: 760px) {
         .channel-workflow {
             height: 100%;
@@ -2994,6 +3108,7 @@
         .step-actions,
         .split-actions { align-items: stretch; flex-direction: column-reverse; }
         .step-actions button { width: 100%; }
+        .legacy-attach > summary { padding: 11px 0; }
         .legacy-attach-controls { grid-template-columns: minmax(0, 1fr); }
         .legacy-attach-controls button { width: 100%; }
         .attach-summary dl { grid-template-columns: repeat(2, minmax(0, 1fr)); }
@@ -3060,9 +3175,5 @@
         .completion-counts { grid-template-columns: minmax(0, 1fr); }
         .completion-counts div { border-right: 0; border-bottom: 1px solid var(--rule-dim, var(--line-soft)); }
         .completion-counts div:last-child { border-bottom: 0; }
-    }
-
-    @media (prefers-reduced-motion: reduce) {
-        .spin { animation-duration: 1.8s; }
     }
 </style>
