@@ -56,10 +56,7 @@
 </script>
 
 <section class="source-channel-picker" aria-labelledby="rebuild-channels-title" aria-busy={loading}>
-    <header>
-        <h3 id="rebuild-channels-title">Rebuild a channel from downloads</h3>
-        <p>Choose a YouTube channel ID left in your downloads, give it a name, and publish links to its videos. This works when TubeArchivist's metadata is lost or its API is unavailable.</p>
-    </header>
+    <h2 id="rebuild-channels-title" class="sr-only">Choose a channel folder</h2>
 
     <div class="inventory-status">
         <span aria-live="polite">{loading ? "Reading channel folders…" : `${channels.length} channel folders found`}</span>
@@ -106,7 +103,6 @@
     <button class="rebuild-action" type="button" disabled={loading || !selectedChannel} on:click={() => selectedChannel && dispatch("select", { channelId: selectedChannel.source_channel_id })}>
         {selectedChannel?.case_id ? "Resume channel recovery" : "Name and rebuild channel"}
     </button>
-    <p class="layout-help">The rebuilt folder will be <code>Your channel name [Recovered]/</code>, containing links named with the original video IDs, such as <code>8jaoFHJ0SQE.mp4</code>. Original downloads stay in place.</p>
 </section>
 
 <style>

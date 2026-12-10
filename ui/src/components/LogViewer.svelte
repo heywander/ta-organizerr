@@ -5,6 +5,8 @@
     export let title = "System log";
     /** Fill the window: used where the log is the whole page. */
     export let tall = false;
+    /** No frame or title of its own: used inside a panel that already has them. */
+    export let bare = false;
 
     let logs: string[] = [];
     let logEndRef: HTMLDivElement;
@@ -120,7 +122,7 @@
     }
 </script>
 
-<section class="panel log-panel" class:log-panel--tall={tall} aria-labelledby="log-heading">
+<section class="log-panel" class:panel={!bare} class:log-panel--tall={tall} aria-labelledby="log-heading">
     <header class="section-header log-panel__header">
         <h2 id="log-heading" class="section-title">
             <span
@@ -133,7 +135,12 @@
                       ? "Log unavailable"
                       : "Checking log connection"}
             ></span>
-            {displayTitle}
+            {#if bare}
+                <span>Live</span>
+                <span class="sr-only">{displayTitle}</span>
+            {:else}
+                {displayTitle}
+            {/if}
         </h2>
         <div class="log-panel__actions">
             <button

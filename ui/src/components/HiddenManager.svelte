@@ -1,5 +1,6 @@
 <script lang="ts">
     import { onMount } from "svelte";
+    import PageHeader from "./ui/PageHeader.svelte";
 
     let hiddenChannels: string[] = [];
     let newChannel = "";
@@ -69,24 +70,23 @@
     });
 </script>
 
-<section class="panel hidden-panel" aria-labelledby="hidden-channels-title">
-        <header class="panel-header">
-            <div>
-                <h1 class="section-title" id="hidden-channels-title">
-                    <i class="bi bi-eye-slash"></i>
-                    Hidden channels
-                </h1>
-                <p class="section-description">Route selected channels outside the public library.</p>
-            </div>
-        </header>
+<div class="hidden-page">
+<PageHeader
+    title="Hidden channels"
+    icon="bi-eye-slash"
+    summary="Channels listed here are kept out of the public library folder."
+    helpId="maintenance.hidden"
+>
+    <svelte:fragment slot="help">
+        <p>
+            A hidden channel is linked under <code>/hidden</code> instead of
+            <code>/target</code>. The change takes effect on the next full scan.
+        </p>
+    </svelte:fragment>
+</PageHeader>
 
+<section class="panel hidden-panel" aria-label="Hidden channels">
         <div class="hidden-body">
-            <p class="notice">
-                <i class="bi bi-info-circle" aria-hidden="true"></i>
-                Channels listed here synchronize to <code>/hidden</code> instead of
-                <code>/target</code>.
-            </p>
-
             <form class="hidden-form" on:submit|preventDefault={addChannel}>
                 <label for="hidden-channel-name">Exact channel name</label>
                 <div class="hidden-form__controls">
@@ -138,27 +138,18 @@
             {/if}
         </div>
 </section>
+</div>
 
 <style>
-    .hidden-panel {
-        max-width: 640px;
+    .hidden-page {
+        display: grid;
+        gap: 12px;
     }
 
     .hidden-body {
         display: grid;
         gap: 12px;
         padding: 12px;
-    }
-
-    .hidden-body .notice {
-        display: flex;
-        gap: 8px;
-        margin: 0;
-    }
-
-    .hidden-body code {
-        color: var(--text);
-        font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
     }
 
     .hidden-form {
@@ -244,12 +235,6 @@
     }
 
     @media (max-width: 480px) {
-        .hidden-body .notice {
-            flex-wrap: wrap;
-            overflow-wrap: anywhere;
-            line-height: 1.45;
-        }
-
         .hidden-form__controls {
             grid-template-columns: 1fr;
             gap: 8px;

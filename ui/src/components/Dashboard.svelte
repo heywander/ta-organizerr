@@ -1,9 +1,11 @@
 <script lang="ts">
     import { onMount, onDestroy } from "svelte";
-    import StatsCard from "./StatsCard.svelte";
     import LogViewer from "./LogViewer.svelte";
     import VideoTable from "./VideoTable.svelte";
-    import DashboardControls from "./DashboardControls.svelte";
+    import { notify } from "../lib/notify";
+    import Collapsible from "./ui/Collapsible.svelte";
+    import PageHeader from "./ui/PageHeader.svelte";
+    import StatStrip from "./ui/StatStrip.svelte";
 
     let stats = {
         total_videos: 0,
@@ -56,8 +58,33 @@
         }
     }
 
-    function handleScanTriggered() {
-        setTimeout(fetchData, 2000);
+    let scanning = false;
+
+    async function triggerScan() {
+        if (!confirm("Start a full library scan?")) return;
+        scanning = true;
+        try {
+            const res = await fetch("/api/scan", { method: "POST" });
+            const body = await res.json().catch(() => ({}));
+            if (!res.ok) {
+                throw new Error(
+                    body.error || body.message || `Request failed with status ${res.status}`,
+                );
+            }
+            notify(
+                body.status === "running"
+                    ? "A full scan is already running."
+                    : "Full scan started in the background.",
+                { link: { href: "/maintenance/log", label: "Open the activity log" } },
+            );
+            setTimeout(fetchData, 2000);
+        } catch (caught) {
+            notify("Scan request failed: " + (caught instanceof Error ? caught.message : caught), {
+                tone: "error",
+            });
+        } finally {
+            scanning = false;
+        }
     }
 
     onMount(() => {
@@ -70,37 +97,45 @@
         clearInterval(interval);
     });
 
-    $: systemStatus = loading ? "Checking" : error ? "Unavailable" : "Available";
-    $: systemColor = error ? "red" : loading ? "yellow" : "green";
+    $: tiles = [
+        { id: "total", label: "Total videos", value: loading ? "–" : stats.total_videos },
+        { id: "linked", label: "Linked and verified", value: loading ? "–" : stats.verified_links },
+        {
+            id: "missing",
+            label: "Missing or error",
+            value: loading ? "–" : stats.missing_count,
+            tone: stats.missing_count > 0 ? ("danger" as const) : ("" as const),
+        },
+    ];
 </script>
 
-<div class="space-y-3">
-    <div class="grid grid-cols-2 md:grid-cols-4 gap-2">
-        <StatsCard
-            title="Total Videos"
-            value={stats.total_videos}
-            color="cyan"
-            icon="bi-collection-play"
-        />
-        <StatsCard
-            title="Linked & Verified"
-            value={stats.verified_links}
-            color="green"
-            icon="bi-link-45deg"
-        />
-        <StatsCard
-            title="Missing / Error"
-            value={stats.missing_count}
-            color="red"
-            icon="bi-exclamation-triangle"
-        />
-        <StatsCard
-            title="Service"
-            value={systemStatus}
-            color={systemColor}
-            icon="bi-cpu"
-        />
-    </div>
+<div class="library-page">
+    <PageHeader
+        title="Library"
+        icon="bi-grid-1x2-fill"
+        summary="Every video TubeSorter has organized, and whether its link is in place."
+        helpId="library"
+    >
+        <svelte:fragment slot="actions">
+            <button class="button-primary" type="button" on:click={triggerScan} disabled={scanning}>
+                <i
+                    class={`bi ${scanning ? "bi-arrow-repeat spin" : "bi-arrow-clockwise"}`}
+                    aria-hidden="true"
+                ></i>
+                {scanning ? "Submitting…" : "Run full scan"}
+            </button>
+        </svelte:fragment>
+        <svelte:fragment slot="help">
+            <p>
+                A full scan reads TubeArchivist's video list and makes one link per video in the
+                library folders. It also runs on its own every scan interval.
+            </p>
+            <p>
+                Broken or stray links are listed under Health › Links. Files TubeArchivist does
+                not know about are under Recovery.
+            </p>
+        </svelte:fragment>
+    </PageHeader>
 
     {#if error}
         <div class="notice notice--error" role="alert">
@@ -108,60 +143,32 @@
         </div>
     {/if}
 
-    <div class="dashboard-grid">
-        <section class="panel dashboard-actions">
-            <div class="panel-header">
-                <h2 class="section-title">
-                    <i class="bi bi-sliders"></i> Actions
-                </h2>
-            </div>
-            <div class="p-3">
-                <DashboardControls on:scan={handleScanTriggered} />
-            </div>
-        </section>
+    <StatStrip items={tiles} label="Library totals" />
 
-        <section class="dashboard-library">
-            <VideoTable {videos} {loading} />
-        </section>
+    <VideoTable {videos} {loading} />
 
-        <aside class="dashboard-log">
-            <LogViewer />
-        </aside>
-    </div>
+    <Collapsible id="library.activity" title="Activity" icon="bi-terminal" note="What the last scan did">
+        <LogViewer bare />
+        <p class="library-log-link">
+            <a href="/maintenance/log">Open the full activity log</a>
+        </p>
+    </Collapsible>
 </div>
 
 <style>
-    .dashboard-grid {
+    .library-page {
         display: grid;
-        grid-template-areas:
-            "actions library"
-            "log library";
-        grid-template-columns: 300px minmax(0, 1fr);
         gap: 12px;
-        align-items: start;
     }
 
-    .dashboard-actions {
-        grid-area: actions;
+    .library-log-link {
+        margin: 0;
+        padding: 6px 10px;
+        border-top: 1px solid var(--line-soft);
+        font-size: 11px;
     }
 
-    .dashboard-library {
-        grid-area: library;
-        min-width: 0;
-    }
-
-    .dashboard-log {
-        grid-area: log;
-        min-width: 0;
-    }
-
-    @media (max-width: 1023px) {
-        .dashboard-grid {
-            grid-template-areas:
-                "actions"
-                "library"
-                "log";
-            grid-template-columns: minmax(0, 1fr);
-        }
+    .library-log-link a {
+        color: var(--accent-strong);
     }
 </style>

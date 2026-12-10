@@ -1,6 +1,11 @@
 <script lang="ts">
-    type TaskName = "symlinks" | "cleanup" | "scan";
+    import { notify } from "../lib/notify";
+    import PageHeader from "./ui/PageHeader.svelte";
+
+    type TaskName = "symlinks" | "cleanup" | "orphans";
     let runningTask: TaskName | null = null;
+
+    const LOG_LINK = { href: "/maintenance/log", label: "Open the activity log" };
 
     async function readResponse(res: Response): Promise<any> {
         const body = await res.json().catch(() => ({}));
@@ -12,6 +17,10 @@
             );
         }
         return body;
+    }
+
+    function messageFrom(error: unknown): string {
+        return error instanceof Error ? error.message : String(error);
     }
 
     async function fixSymlinks() {
@@ -29,12 +38,14 @@
             });
             const data = await readResponse(res);
             if (data.status === "started") {
-                alert("Symlink repair started. Follow progress in Maintenance › Activity log.");
+                notify("Symlink repair started.", { link: LOG_LINK });
             } else {
-                alert(data.message || "The repair request did not start.");
+                notify(data.message || "The repair request did not start.", {
+                    tone: "warning",
+                });
             }
         } catch (error) {
-            alert("Repair failed: " + error);
+            notify("Repair failed: " + messageFrom(error), { tone: "error" });
         } finally {
             runningTask = null;
         }
@@ -47,24 +58,32 @@
         try {
             const res = await fetch("/api/cleanup", { method: "POST" });
             await readResponse(res);
-            alert("Cleanup started. Follow progress in Maintenance › Activity log.");
+            notify("Cleanup started.", { link: LOG_LINK });
         } catch (error) {
-            alert("Cleanup failed: " + error);
+            notify("Cleanup failed: " + messageFrom(error), { tone: "error" });
         } finally {
             runningTask = null;
         }
     }
 
-    async function runScan() {
-        if (!confirm("Start a full library scan? This may take a while.")) return;
-
-        runningTask = "scan";
+    async function checkOrphans() {
+        runningTask = "orphans";
         try {
-            const res = await fetch("/api/scan", { method: "POST" });
-            await readResponse(res);
-            alert("Scan started. Follow progress in Maintenance › Activity log.");
+            const res = await fetch("/api/check-orphans", { method: "POST" });
+            const data = await readResponse(res);
+            if (data.count === 0) {
+                notify("No orphaned links found.", { tone: "success" });
+            } else {
+                notify(
+                    `${data.count} orphaned ${data.count === 1 ? "link" : "links"} found.`,
+                    {
+                        tone: "warning",
+                        link: { href: "/health/links", label: "Review them under Health › Links" },
+                    },
+                );
+            }
         } catch (error) {
-            alert("Scan failed: " + error);
+            notify("Orphan check failed: " + messageFrom(error), { tone: "error" });
         } finally {
             runningTask = null;
         }
@@ -72,25 +91,22 @@
 </script>
 
 <div class="maintenance-page">
-    <header class="page-heading">
-        <div>
-            <h1><i class="bi bi-tools"></i> Maintenance</h1>
-            <p>Repair library links, remove empty directories, and run a complete rescan.</p>
-        </div>
-        <span class="page-heading__status">
-            <i class="bi bi-hourglass-split" aria-hidden="true"></i>
-            {runningTask ? "Submitting request" : "No request pending"}
-        </span>
-    </header>
+    <PageHeader
+        title="Maintenance tasks"
+        icon="bi-tools"
+        summary="Housekeeping for the library folders. One task starts at a time."
+        helpId="maintenance.tasks"
+    >
+        <svelte:fragment slot="help">
+            <p>
+                These tasks only touch the organized library folders, never the downloads
+                TubeArchivist manages. Progress is written to the activity log.
+            </p>
+            <p>A full library scan is started from the Library page.</p>
+        </svelte:fragment>
+    </PageHeader>
 
-    <section class="panel" aria-labelledby="maintenance-actions-title">
-        <div class="panel-header">
-            <div>
-                <h2 class="section-title" id="maintenance-actions-title">Maintenance tasks</h2>
-                <p class="section-description">Only one task can be started at a time.</p>
-            </div>
-        </div>
-
+    <section class="panel" aria-label="Maintenance tasks">
         <div class="task-list">
             <div class="task-row">
                 <span class="task-row__icon"><i class="bi bi-link-45deg"></i></span>
@@ -117,14 +133,14 @@
             </div>
 
             <div class="task-row">
-                <span class="task-row__icon"><i class="bi bi-arrow-clockwise"></i></span>
+                <span class="task-row__icon"><i class="bi bi-search"></i></span>
                 <div class="task-row__copy">
-                    <strong>Full library scan</strong>
-                    <span>Inspect every source item and refresh organized links.</span>
+                    <strong>Check for orphaned links</strong>
+                    <span>Count links whose target file is gone. Nothing is changed.</span>
                 </div>
-                <button class="button" on:click={runScan} disabled={runningTask !== null}>
-                    <i class="bi bi-search"></i>
-                    {runningTask === "scan" ? "Starting…" : "Run scan"}
+                <button class="button" on:click={checkOrphans} disabled={runningTask !== null}>
+                    <i class="bi bi-link-45deg"></i>
+                    {runningTask === "orphans" ? "Checking…" : "Check links"}
                 </button>
             </div>
         </div>
@@ -135,42 +151,6 @@
     .maintenance-page {
         display: grid;
         gap: 12px;
-    }
-
-    .page-heading {
-        display: flex;
-        min-height: 58px;
-        align-items: center;
-        justify-content: space-between;
-        gap: 16px;
-        padding: 10px 12px;
-        border: 1px solid var(--line-soft);
-        background: var(--surface);
-    }
-
-    .page-heading h1 {
-        display: flex;
-        align-items: center;
-        gap: 8px;
-        margin: 0;
-        color: var(--text);
-        font-size: 15px;
-        font-weight: 700;
-    }
-
-    .page-heading p {
-        margin: 3px 0 0;
-        color: var(--text-muted);
-        font-size: 11px;
-    }
-
-    .page-heading__status {
-        display: inline-flex;
-        align-items: center;
-        gap: 7px;
-        color: var(--text-muted);
-        font-size: 11px;
-        white-space: nowrap;
     }
 
     .task-list {
@@ -223,16 +203,6 @@
     }
 
     @media (max-width: 560px) {
-        .page-heading {
-            align-items: stretch;
-            flex-direction: column;
-            gap: 8px;
-        }
-
-        .page-heading__status {
-            white-space: normal;
-        }
-
         .task-row {
             grid-template-columns: 30px minmax(0, 1fr);
             padding: 10px;

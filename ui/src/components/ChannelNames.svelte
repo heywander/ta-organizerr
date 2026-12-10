@@ -1,5 +1,7 @@
 <script lang="ts">
     import { onMount } from "svelte";
+    import { notify } from "../lib/notify";
+    import PageHeader from "./ui/PageHeader.svelte";
 
     type ChannelIdentity = {
         channel_id: string;
@@ -21,7 +23,6 @@
     let policy = "pin";
     let loading = true;
     let error: string | null = null;
-    let notice: string | null = null;
     let applying = new Set<string>();
     let showAll = false;
     let filter = "";
@@ -62,7 +63,6 @@
             return;
         applying = new Set(applying).add(channel.channel_id);
         error = null;
-        notice = null;
         try {
             const result = await readResponse(
                 await fetch(
@@ -70,7 +70,10 @@
                     { method: "POST" },
                 ),
             );
-            notice = `${channel.display_name} will be stored as "${result.component}" after the next scan. Run a scan to apply it now.`;
+            notify(
+                `${channel.display_name} will be stored as "${result.component}" after the next scan.`,
+                { tone: "success", link: { href: "/", label: "Run a scan from Library" } },
+            );
             await load();
         } catch (caught) {
             error = caught instanceof Error ? caught.message : String(caught);
@@ -97,27 +100,32 @@
     onMount(load);
 </script>
 
-<section class="panel channel-names" aria-labelledby="channel-names-title">
-    <div class="panel-header">
-        <div>
-            <h2 class="section-title" id="channel-names-title">
-                <i class="bi bi-person-vcard" aria-hidden="true"></i>
-                Channel names
-            </h2>
-            <p class="section-description">
-                Every channel folder belongs to one channel ID. Channels that share a name
-                get separate folders, and a renamed channel
-                {policy === "follow"
-                    ? "is re-linked under its new name automatically."
-                    : "keeps its folder until you apply the new name."}
-            </p>
-        </div>
+<div class="channel-names-page">
+<PageHeader
+    title="Channel names"
+    icon="bi-person-vcard"
+    summary="Which folder belongs to which channel, and channels that were renamed on YouTube."
+    helpId="maintenance.channels"
+>
+    <svelte:fragment slot="actions">
         <button class="button" type="button" on:click={load} disabled={loading}>
             <i class="bi bi-arrow-clockwise" aria-hidden="true"></i>
             {loading ? "Loading…" : "Refresh"}
         </button>
-    </div>
+    </svelte:fragment>
+    <svelte:fragment slot="help">
+        <p>
+            Every channel folder belongs to one channel ID. Channels that share a name get
+            separate folders, and a renamed channel
+            {policy === "follow"
+                ? "is re-linked under its new name automatically."
+                : "keeps its folder until you apply the new name."}
+        </p>
+        <p>A new name is applied on the next full scan.</p>
+    </svelte:fragment>
+</PageHeader>
 
+<section class="panel channel-names" aria-label="Channels">
     <div class="channel-names__summary">
         <span><strong>{renamedCount}</strong> renamed upstream</span>
         <span><strong>{sharedCount}</strong> sharing a name</span>
@@ -137,9 +145,6 @@
 
     {#if error}
         <div class="notice notice--error" role="alert">{error}</div>
-    {/if}
-    {#if notice}
-        <div class="notice" role="status">{notice}</div>
     {/if}
 
     <div class="channel-names__list" aria-busy={loading}>
@@ -212,6 +217,7 @@
         {/if}
     </div>
 </section>
+</div>
 
 <style>
     .channel-names__summary { display: flex; flex-wrap: wrap; align-items: center; gap: 10px 16px; padding: 8px 10px; border-bottom: 1px solid var(--line-soft); color: var(--text-muted); font-size: 11px; }
@@ -219,7 +225,8 @@
     .channel-names__toggle { display: inline-flex; align-items: center; gap: 6px; cursor: pointer; }
     .channel-names__filter { flex: 1 1 180px; min-width: 0; min-height: 30px; padding: 4px 8px; border: 1px solid var(--line); border-radius: 0; background: var(--page-deep); color: var(--text); font: inherit; font-size: 11px; }
     .channel-names :global(.notice) { margin: 8px 10px 0; }
-    .channel-names__list { display: grid; max-height: 420px; overflow-y: auto; }
+    .channel-names-page { display: grid; gap: 12px; }
+    .channel-names__list { display: grid; }
     .channel-names__empty { padding: 22px 10px; color: var(--text-muted); font-size: 11px; text-align: center; }
     .channel-row { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.4fr) auto; align-items: center; gap: 10px; padding: 8px 10px; border-bottom: 1px solid var(--line-soft); background: var(--surface); }
     .channel-row:last-child { border-bottom: 0; }
@@ -228,8 +235,6 @@
     .channel-row__main strong { color: var(--text); font-size: 12px; overflow-wrap: anywhere; }
     .channel-row code { color: var(--text-muted); font-size: 10px; overflow-wrap: anywhere; }
     .channel-row__tags { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 2px; }
-    .tag { padding: 1px 5px; border: 1px solid var(--line); color: var(--text-soft); font-size: 9px; font-weight: 700; text-transform: uppercase; letter-spacing: .03em; }
-    .tag--warn { border-color: var(--warning); color: var(--warning); }
     .channel-row__facts { display: grid; gap: 3px; margin: 0; min-width: 0; }
     .channel-row__facts div { display: grid; grid-template-columns: 118px minmax(0, 1fr); gap: 6px; }
     .channel-row__facts dt { color: var(--text-muted); font-size: 9px; font-weight: 700; text-transform: uppercase; letter-spacing: .04em; }
@@ -242,6 +247,5 @@
         .channel-row__facts div { grid-template-columns: minmax(0, 1fr); gap: 1px; }
         .channel-row__action :global(button) { width: 100%; min-height: 44px; }
         .channel-names__filter { min-height: 44px; font-size: 16px; flex-basis: 100%; }
-        .channel-names__list { max-height: none; }
     }
 </style>

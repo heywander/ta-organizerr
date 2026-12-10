@@ -126,13 +126,7 @@
 
 <div class="recovery-jobs">
     <header class="recovery-jobs__header">
-        <div>
-            <h3>Recovery jobs</h3>
-            <p>
-                Inspections keep running on the server after you close this window.
-                One channel is inspected at a time; the rest wait in order.
-            </p>
-        </div>
+        <h2 class="sr-only">Jobs</h2>
         <div class="recovery-jobs__totals" aria-live="polite">
             <span><strong>{overview?.running_count ?? 0}</strong> running</span>
             <span><strong>{queueLength}</strong> queued</span>

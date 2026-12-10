@@ -4,7 +4,7 @@ TubeSorter is a self-hosted companion app for TubeArchivist. It builds a
 human-readable media library from TubeArchivist downloads by creating symlinks
 without moving the original archive files.
 
-The app includes a Flask API, an Astro/Svelte dashboard, SQLite state, first-run
+The app includes a Flask API, an Astro/Svelte web interface, SQLite state, first-run
 admin setup, scheduled scans, maintenance tools, recovery tools, hidden-channel
 management, and optional FFmpeg transcoding.
 
@@ -24,7 +24,7 @@ management, and optional FFmpeg transcoding.
 - Lets an administrator confirm a terminated-channel designation only after a
   guarded dry run; mixed real files and symlinks keep their bytes and link text.
 - Tracks linked, missing, and error rows in SQLite.
-- Provides dashboard stats, logs, scan controls, and channel filters.
+- Shows library totals, logs, scan controls, and channel filters.
 - Checks and repairs broken symlinks and empty folders.
 - Scans for unindexed, redundant, rescue, and lost media.
 - Lets an authenticated administrator watch or listen to recovery candidates
@@ -284,7 +284,7 @@ Addresses from earlier versions (`/reconciliation`, `/availability`,
   threads and long-lived media reader leases are intentionally process-local;
   the shared writer lock prevents cross-process tree mutations but does not
   make a multi-worker deployment supported.
-- The dashboard can trigger an immediate scan.
+- **Run full scan** on the Library page starts a scan immediately.
 - Channel folders are keyed by the exact `UC...` channel ID, not by name. The
   first scan records each channel's folder. When a second channel uses a name
   that is already taken, the channel already in the library keeps `Name/` and
@@ -305,7 +305,8 @@ Addresses from earlier versions (`/reconciliation`, `/availability`,
   name is added again.
 - Duplicate scans are skipped while one is already running.
 - Maintenance can remove empty folders and zero-byte invalid `video.*` files.
-- Orphan checks scan both target and hidden folders recursively.
+- **Maintenance → Tasks → Check links** counts orphaned links in both the
+  target and hidden folders, recursively. It changes nothing.
 - Recovery can stage files plus `.info.json` metadata for TubeArchivist import.
 - **Maintenance → Transcode** lists linked videos that are not yet H.264/AAC. Run
   "Scan codecs" once to probe existing files; results are stored in the DB and
@@ -524,7 +525,7 @@ longer plays. Checking only reads; it never changes a source file.
 
 **Checking one channel**
 
-Pick a channel on the Health page to list only its videos, then press **Check
+Pick a channel under **Health → Files** to list only its videos, then press **Check
 this channel**. Every file in that channel's folder gets a quick check straight
 away, and each one that opens is queued for a full decode ahead of the routine
 pass. These decodes run back to back, one at a time, and ignore
@@ -575,7 +576,7 @@ A failed download leaves the old file untouched and keeps the copy, which the
 next attempt reuses. Attempts survive a restart. TubeSorter never deletes a
 video from TubeArchivist.
 
-**Automatic re-download** is off by default. Turn it on from the Health page
+**Automatic re-download** is off by default. Turn it on under **Health → Files → Re-download and alerts**
 or with `SOURCE_HEALTH_AUTO_REDOWNLOAD=true`. It only acts on videos whose
 damage was confirmed twice, sends at most `SOURCE_HEALTH_AUTO_DAILY_LIMIT`
 requests a day, skips dismissed videos, and waits

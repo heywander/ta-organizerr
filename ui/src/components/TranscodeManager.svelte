@@ -1,6 +1,9 @@
 <script lang="ts">
     import { onMount, onDestroy } from "svelte";
     import LogViewer from "./LogViewer.svelte";
+    import { notify } from "../lib/notify";
+    import Collapsible from "./ui/Collapsible.svelte";
+    import PageHeader from "./ui/PageHeader.svelte";
 
     let videos: any[] = [];
     let loading = false;
@@ -81,10 +84,9 @@
             const nextStarted = new Set(startedPaths);
             nextStarted.add(filepath);
             startedPaths = nextStarted;
-            alert(data.message || "Transcode started.");
+            notify(data.message || "Transcode started.", { tone: "success" });
         } catch (e) {
-            error = `Could not start transcode: ${messageFrom(e)}`;
-            alert(error);
+            notify(`Could not start transcode: ${messageFrom(e)}`, { tone: "error" });
         } finally {
             const remaining = new Set(pendingPaths);
             remaining.delete(filepath);
@@ -126,10 +128,9 @@
             const data = await readResponse(res);
             scanning = true;
             syncScanPoll();
-            alert(data.message || "Codec scan started.");
+            notify(data.message || "Codec scan started.");
         } catch (e) {
-            error = `Could not start codec scan: ${messageFrom(e)}`;
-            alert(error);
+            notify(`Could not start codec scan: ${messageFrom(e)}`, { tone: "error" });
         } finally {
             scanRequested = false;
         }
@@ -155,18 +156,16 @@
 </script>
 
 <div class="transcode-page">
-    <section class="panel transcode-summary" aria-labelledby="transcode-heading">
-        <div>
-            <h1 id="transcode-heading" class="section-title">
-                <i class="bi bi-film" aria-hidden="true"></i>
-                Transcode media
-            </h1>
-            <p class="section-description">
-                {total} linked {total === 1 ? "file" : "files"} not yet H.264/AAC{#if unknown > 0}
-                    ({unknown} not probed yet){/if}. Transcoding replaces the source file in place.
-            </p>
-        </div>
-        <div class="transcode-summary__actions">
+    <PageHeader
+        title="Transcode"
+        icon="bi-film"
+        summary="Convert videos to H.264/AAC so they play everywhere. Transcoding replaces the source file in place."
+        helpId="maintenance.transcode"
+    >
+        <span slot="status">
+            {total} {total === 1 ? "file" : "files"} to convert{#if unknown > 0}, {unknown} not probed yet{/if}
+        </span>
+        <svelte:fragment slot="actions">
             <button
                 type="button"
                 class="button"
@@ -186,8 +185,19 @@
                 <i class="bi bi-arrow-clockwise" aria-hidden="true"></i>
                 {loading ? "Refreshing…" : "Refresh list"}
             </button>
-        </div>
-    </section>
+        </svelte:fragment>
+        <svelte:fragment slot="help">
+            <p>
+                Only linked videos that are not already H.264/AAC are listed. Files that have
+                not been probed yet sort last; "Scan codecs" probes them in the background
+                without changing anything.
+            </p>
+            <p>
+                Transcoding keeps the file name and container so TubeArchivist still finds the
+                video. The original bytes are replaced and cannot be restored.
+            </p>
+        </svelte:fragment>
+    </PageHeader>
 
     {#if error}
         <div class="notice notice--error" role="alert">
@@ -203,9 +213,6 @@
                         <i class="bi bi-folder2-open" aria-hidden="true"></i>
                         Eligible files
                     </h2>
-                    <p class="section-description">
-                        Only linked archive media that still needs converting is listed. Unprobed files sort last.
-                    </p>
                 </div>
             </header>
 
@@ -307,10 +314,11 @@
             {/if}
         </section>
 
-        <aside>
-            <LogViewer endpoint="/api/transcode/logs" title="Transcode log" />
-        </aside>
     </div>
+
+    <Collapsible id="transcode.log" title="Transcode log" icon="bi-terminal" note="Progress of running conversions">
+        <LogViewer bare endpoint="/api/transcode/logs" title="Transcode log" />
+    </Collapsible>
 </div>
 
 <style>
@@ -320,25 +328,9 @@
         gap: 12px;
     }
 
-    .transcode-summary {
-        display: flex;
-        min-height: 62px;
-        align-items: center;
-        justify-content: space-between;
-        gap: 16px;
-        padding: 10px 12px;
-        background: var(--surface-raised) !important;
-    }
-
-    .transcode-summary__actions {
-        display: flex;
-        flex-wrap: wrap;
-        gap: 8px;
-    }
-
     .transcode-layout {
         display: grid;
-        grid-template-columns: minmax(0, 2fr) minmax(260px, 1fr);
+        grid-template-columns: minmax(0, 1fr);
         gap: 12px;
     }
 
@@ -448,18 +440,6 @@
     }
 
     @media (max-width: 600px) {
-        .transcode-summary {
-            align-items: stretch;
-            flex-direction: column;
-        }
-
-        .transcode-summary__actions {
-            flex-direction: column;
-        }
-
-        .transcode-summary .button {
-            width: 100%;
-        }
 
         .transcode-page :global(button) {
             min-width: 44px;

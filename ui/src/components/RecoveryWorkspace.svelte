@@ -4,6 +4,9 @@
     import SourceChannelPicker from "./SourceChannelPicker.svelte";
     import RecoveryJobs from "./RecoveryJobs.svelte";
     import MediaPreview from "./ui/MediaPreview.svelte";
+    import PageHeader from "./ui/PageHeader.svelte";
+    import RowMenu from "./ui/RowMenu.svelte";
+    import { notify } from "../lib/notify";
     import { fetchRecoveryJobOverview } from "../lib/recoveryJobs";
     import { subnavControl } from "../lib/subnav";
     import {
@@ -62,6 +65,25 @@
         channels: {
             label: "By channel",
             about: "Browse one indexed channel and remove individual videos.",
+        },
+    };
+
+    const tabHeadings: Record<string, { title: string; summary: string }> = {
+        unindexed: {
+            title: "Unindexed files",
+            summary: "Downloaded files that TubeArchivist does not know about.",
+        },
+        rebuild: {
+            title: "Rebuild channels",
+            summary: "Give a channel folder left in the downloads a name and publish links to its videos.",
+        },
+        jobs: {
+            title: "Recovery jobs",
+            summary: "Channel inspections that are running, waiting or finished.",
+        },
+        cleanup: {
+            title: "Clean up",
+            summary: "Leftover files found by the scan.",
         },
     };
 
@@ -274,6 +296,53 @@
         previewItem = item;
     }
 
+    // Rows with more than two actions show one and keep the rest in a menu.
+    function rowMenuItems(item: RecoveryItem, tab: RecoveryTab, _destruct = destructMode) {
+        const hasPath = Boolean(itemPath(item));
+        if (tab === "unindexed") {
+            return [
+                {
+                    id: "preview",
+                    label: "Preview",
+                    icon: "bi-play-circle",
+                    disabled: !hasPath,
+                    title: hasPath ? "Watch or listen" : "No media path is available",
+                },
+                ...(hasPath
+                    ? [
+                          {
+                              id: "salvage",
+                              label: "Salvage this file",
+                              icon: "bi-life-preserver",
+                              href: `/recovery/salvage?path=${encodeURIComponent(item.path)}`,
+                              title: "Inspect without modifying the source",
+                          },
+                      ]
+                    : []),
+            ];
+        }
+        if (tab === "lost") {
+            return [
+                { id: "force", label: "Force import", icon: "bi-lightning-fill", disabled: !hasPath },
+                {
+                    id: "delete",
+                    label: "Delete",
+                    icon: "bi-trash",
+                    danger: true,
+                    disabled: !canDeleteItem(item),
+                    title: canDeleteItem(item) ? undefined : "Enable Destruct mode to delete this source file",
+                },
+            ];
+        }
+        return [];
+    }
+
+    function runRowMenu(item: RecoveryItem, action: string) {
+        if (action === "preview") openPreview(item);
+        else if (action === "force") void forceFile(item.path);
+        else if (action === "delete") void deleteFile(item);
+    }
+
     function previewChips(item: RecoveryItem): string[] {
         const chips = [
             cleanupLabels[activeTab]?.label ??
@@ -316,7 +385,6 @@
             pollResults();
         } catch (e) {
             recordError("Scan start failed", e);
-            alert("Scan start failed: " + messageFrom(e));
             scanning = false;
             status = "error";
         }
@@ -348,7 +416,7 @@
                     scanning = false;
                     if (pollInterval) clearInterval(pollInterval);
                     pollInterval = undefined;
-                    alert("Scan error: " + data.results);
+                    notify("Scan error: " + data.results, { tone: "error" });
                 }
             } catch (e) {
                 console.error(e);
@@ -453,7 +521,7 @@
             if (data.success === false) {
                 throw new Error(data.message || `${action} failed`);
             }
-            alert(data.message || `${action} completed.`);
+            notify(data.message || `${action} completed.`, { tone: "success" });
             if (activeTab === "channels") {
                 await fetchChannelVideos(selectedChannel);
             } else {
@@ -461,7 +529,6 @@
             }
         } catch (e) {
             recordError(`${action} failed`, e);
-            alert(`${action} failed: ${messageFrom(e)}`);
         }
     }
 
@@ -479,7 +546,7 @@
 
     async function deleteFile(item: RecoveryItem) {
         if (!canDeleteItem(item)) {
-            alert("Enable Destruct Mode to delete this source archive file.");
+            notify("Enable Destruct Mode to delete this source archive file.", { tone: "warning" });
             return;
         }
 
@@ -503,7 +570,7 @@
             });
             const d = await readResponse(res);
             if (d.success_count > 0) {
-                alert("Deleted.");
+                notify("Deleted.", { tone: "success" });
                 if (activeTab === "channels") {
                     await fetchChannelVideos(selectedChannel);
                 } else {
@@ -511,11 +578,10 @@
                 }
             } else {
                 const err = d.errors?.[0] || "Unknown error";
-                alert(`Error deleting file: ${err}`);
+                notify(`Error deleting file: ${err}`, { tone: "error" });
             }
         } catch (e) {
             recordError("Delete failed", e);
-            alert("Delete failed: " + messageFrom(e));
         }
     }
 
@@ -529,8 +595,9 @@
             return;
         }
         if (paths.length > MAX_DELETE_BATCH) {
-            alert(
+            notify(
                 `Select no more than ${MAX_DELETE_BATCH} items for one batch. Nothing was deleted.`,
+                { tone: "warning" },
             );
             return;
         }
@@ -559,9 +626,12 @@
 
             if (d.fail_count > 0) {
                 const firstErr = d.errors?.[0] || "Check backend logs.";
-                alert(`Batch partially failed.\nSuccess: ${d.success_count}\nFailed: ${d.fail_count}\n\nFirst error: ${firstErr}`);
+                notify(
+                    `Batch partially failed.\nDeleted: ${d.success_count}\nFailed: ${d.fail_count}\nFirst error: ${firstErr}`,
+                    { tone: "warning" },
+                );
             } else {
-                alert(`Batch complete. Deleted ${d.success_count} items.`);
+                notify(`Batch complete. Deleted ${d.success_count} items.`, { tone: "success" });
             }
 
             selectedPaths = new Set();
@@ -572,7 +642,6 @@
             }
         } catch (e) {
             recordError("Batch delete failed", e);
-            alert("Batch delete failed: " + messageFrom(e));
         }
     }
 
@@ -583,8 +652,9 @@
             next.delete(item.path);
         } else {
             if (next.size >= MAX_DELETE_BATCH) {
-                alert(
+                notify(
                     `A recovery batch can contain at most ${MAX_DELETE_BATCH} items. Deselect one before adding another.`,
+                    { tone: "warning" },
                 );
                 return;
             }
@@ -829,21 +899,70 @@
 <svelte:window on:beforeunload={handleBeforeUnload} />
 
 <div class="recovery-overlay">
-    <section
-        class="recovery-workspace"
-        aria-labelledby="recovery-title"
-        aria-hidden={previewItem ? "true" : undefined}
-        inert={previewItem !== null}
-    >
-        <header class="recovery-header">
-            <div class="recovery-heading">
-                <i class="bi bi-bandaid" aria-hidden="true"></i>
-                <h1 id="recovery-title">Recovery</h1>
+    <div class="recovery-page-header" inert={previewItem !== null}>
+        <PageHeader
+            title={tabHeadings[navTab]?.title ?? "Recovery"}
+            icon="bi-bandaid"
+            summary={tabHeadings[navTab]?.summary ?? ""}
+            helpId={`recovery.${navTab}`}
+        >
+            <svelte:fragment slot="status">
                 {#if destructMode}
                     <span class="destruct-state">Destruct mode active</span>
                 {/if}
-            </div>
-        </header>
+            </svelte:fragment>
+            <svelte:fragment slot="help">
+                {#if navTab === "unindexed"}
+                    <p>
+                        "Run scan" lists video files in the downloads, and real files in the
+                        library folders, whose video ID TubeArchivist has no record of.
+                    </p>
+                    <p>
+                        Recover stages one file, with its metadata, for TubeArchivist to import.
+                        To bring back a whole channel, pick its channel ID and press Investigate
+                        channel.
+                    </p>
+                    <p>
+                        Files in the downloads can only be deleted while Destruct mode is on.
+                    </p>
+                {:else if navTab === "rebuild"}
+                    <p>
+                        This works when TubeArchivist's metadata is lost or its API is
+                        unavailable. You name the channel, TubeSorter inspects every file, and you
+                        choose which videos to publish.
+                    </p>
+                    <p>
+                        The rebuilt folder is <code>Your channel name [Recovered]/</code>, holding
+                        links named with the original video IDs, such as
+                        <code>8jaoFHJ0SQE.mp4</code>. Original downloads stay in place.
+                    </p>
+                {:else if navTab === "jobs"}
+                    <p>
+                        Inspections keep running on the server after you leave this page. One
+                        channel is inspected at a time; the rest wait in the order shown, which you
+                        can change.
+                    </p>
+                {:else}
+                    <p>
+                        "Run scan" sorts leftover files into three lists. Only copies are real
+                        files in the library folders whose download is gone: Rescue moves them
+                        back. Duplicates still have their download and can be deleted. Marked lost
+                        are downloads for videos you marked as lost media.
+                    </p>
+                    <p>
+                        By channel lists one indexed channel so single videos can be removed.
+                        Files in the downloads can only be deleted while Destruct mode is on.
+                    </p>
+                {/if}
+            </svelte:fragment>
+        </PageHeader>
+    </div>
+    <section
+        class="recovery-workspace"
+        aria-label="Recovery"
+        aria-hidden={previewItem ? "true" : undefined}
+        inert={previewItem !== null}
+    >
 
         <!-- Permission Warnings -->
         {#if readOnlyPermissions.length > 0}
@@ -1244,27 +1363,6 @@
                                 </td>
                                 <td class="action-column">
                                     <div class="row-actions">
-                                        <button
-                                            class="row-action preview-action"
-                                            on:click={() => openPreview(item)}
-                                            disabled={!itemPath(item)}
-                                            aria-label={`Preview ${previewName(item)}`}
-                                            title={itemPath(item) ? "Watch or listen" : "No media path is available"}
-                                        >
-                                            <i class="bi bi-play-circle" aria-hidden="true"></i>
-                                            Preview
-                                        </button>
-                                        {#if activeTab === "unindexed" && itemPath(item)}
-                                            <a
-                                                class="row-action salvage-action"
-                                                href={`/recovery/salvage?path=${encodeURIComponent(item.path)}`}
-                                                aria-label={`Open ${previewName(item)} in Media Salvage`}
-                                                title="Inspect without modifying the source"
-                                            >
-                                                <i class="bi bi-life-preserver" aria-hidden="true"></i>
-                                                Salvage
-                                            </a>
-                                        {/if}
                                         {#if activeTab === "unindexed"}
                                             <button
                                                 class="row-action"
@@ -1273,35 +1371,39 @@
                                                 disabled={!itemPath(item)}
                                                 ><i class="bi bi-plus-circle" aria-hidden="true"></i> Recover</button
                                             >
-                                        {:else if activeTab === "redundant"}
-                                            <button
-                                                class="row-action action-danger"
-                                                on:click={() =>
-                                                    deleteFile(item)}
-                                                disabled={!canDeleteItem(item)}
-                                                ><i class="bi bi-trash" aria-hidden="true"></i> Delete</button
-                                            >
-                                        {:else if activeTab === "lost"}
-                                            <button
-                                                class="row-action"
-                                                on:click={() => forceFile(item.path)}
-                                                disabled={!itemPath(item)}
-                                                ><i class="bi bi-lightning-fill" aria-hidden="true"></i> Force</button
-                                            >
-                                            <button
-                                                class="row-action action-danger"
-                                                on:click={() =>
-                                                    deleteFile(item)}
-                                                disabled={!canDeleteItem(item)}
-                                                ><i class="bi bi-trash" aria-hidden="true"></i> Delete</button
-                                            >
                                         {:else}
+                                            <button
+                                                class="row-action preview-action"
+                                                on:click={() => openPreview(item)}
+                                                disabled={!itemPath(item)}
+                                                aria-label={`Preview ${previewName(item)}`}
+                                                title={itemPath(item) ? "Watch or listen" : "No media path is available"}
+                                            >
+                                                <i class="bi bi-play-circle" aria-hidden="true"></i>
+                                                Preview
+                                            </button>
+                                        {/if}
+                                        {#if activeTab === "redundant"}
+                                            <button
+                                                class="row-action action-danger"
+                                                on:click={() =>
+                                                    deleteFile(item)}
+                                                disabled={!canDeleteItem(item)}
+                                                ><i class="bi bi-trash" aria-hidden="true"></i> Delete</button
+                                            >
+                                        {:else if activeTab === "rescue"}
                                             <button
                                                 class="row-action"
                                                 on:click={() => rescueFile(item.path)}
                                                 disabled={!itemPath(item)}
                                                 ><i class="bi bi-rescue-ambulance" aria-hidden="true"></i> Rescue</button
                                             >
+                                        {:else}
+                                            <RowMenu
+                                                items={rowMenuItems(item, activeTab, destructMode)}
+                                                ariaLabel={`More actions for ${previewName(item)}`}
+                                                on:select={(event) => runRowMenu(item, event.detail)}
+                                            />
                                         {/if}
                                     </div>
                                 </td>
@@ -1363,6 +1465,11 @@
         --danger-hover: #5a3830;
         --danger-rule: #8b5a4e;
         --danger-text: #f0d7cf;
+        display: flex;
+        height: calc(100dvh - 106px);
+        min-height: 520px;
+        flex-direction: column;
+        gap: 10px;
         color: var(--text);
         font-family: Tahoma, Verdana, Arial, sans-serif;
         font-size: 12px;
@@ -1396,42 +1503,12 @@
     .recovery-workspace {
         display: flex;
         width: 100%;
-        height: calc(100dvh - 106px);
         min-height: 420px;
+        flex: 1 1 0;
         flex-direction: column;
         overflow: hidden;
         background: var(--canvas);
         border: 1px solid var(--rule);
-    }
-
-    .recovery-header {
-        display: flex;
-        min-height: 40px;
-        align-items: center;
-        justify-content: space-between;
-        gap: 12px;
-        padding: 5px 7px 5px 10px;
-        background: var(--frame);
-        border-bottom: 1px solid var(--rule);
-    }
-
-    .recovery-heading {
-        display: flex;
-        min-width: 0;
-        align-items: center;
-        gap: 7px;
-    }
-
-    .recovery-heading > i {
-        color: var(--text-secondary);
-        font-size: 14px;
-    }
-
-    .recovery-heading h1 {
-        margin: 0;
-        color: var(--text);
-        font-size: 14px;
-        font-weight: 700;
     }
 
     .destruct-state,
@@ -1694,7 +1771,6 @@
         cursor: pointer;
         font-size: 11px;
         font-weight: 700;
-        text-transform: capitalize;
     }
 
     .recovery-tabs button:hover,
@@ -1967,11 +2043,6 @@
         text-decoration: none;
     }
 
-    .salvage-action {
-        color: var(--text);
-        border-color: var(--rule);
-    }
-
     .row-action:hover:not(:disabled) {
         color: var(--text);
         background: var(--selected);
@@ -2100,12 +2171,8 @@
     }
 
     @media (max-width: 640px) {
-        .recovery-workspace {
+        .recovery-overlay {
             height: calc(100dvh - 116px - env(safe-area-inset-top) - env(safe-area-inset-bottom));
-        }
-
-        .recovery-heading h1 {
-            font-size: 13px;
         }
 
         .destruct-state {
