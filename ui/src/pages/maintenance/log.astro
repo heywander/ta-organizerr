@@ -1,0 +1,8 @@
+---
+import Layout from "../../layouts/Layout.astro";
+import LogViewer from "../../components/LogViewer.svelte";
+---
+
+<Layout title="Activity log">
+    <LogViewer client:only="svelte" title="Activity log" tall />
+</Layout>

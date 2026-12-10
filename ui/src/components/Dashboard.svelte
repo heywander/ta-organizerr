@@ -4,8 +4,6 @@
     import LogViewer from "./LogViewer.svelte";
     import VideoTable from "./VideoTable.svelte";
     import DashboardControls from "./DashboardControls.svelte";
-    import RecoveryModal from "./RecoveryModal.svelte";
-    import HiddenManager from "./HiddenManager.svelte";
 
     let stats = {
         total_videos: 0,
@@ -16,9 +14,6 @@
     let videos: any[] = [];
     let loading = true;
     let error: string | null = null;
-    let showRecovery = false;
-    let recoveryInitialTab: string | null = null;
-    let showHiddenManager = false;
     let requestInFlight = false;
     let refreshQueued = false;
     let destroyed = false;
@@ -68,20 +63,6 @@
     onMount(() => {
         fetchData();
         interval = setInterval(fetchData, 10000);
-        // The top-bar jobs indicator links here with ?recovery=<tab>.
-        const params = new URLSearchParams(window.location.search);
-        const requestedTab = params.get("recovery");
-        if (requestedTab) {
-            recoveryInitialTab = requestedTab;
-            showRecovery = true;
-            params.delete("recovery");
-            const query = params.toString();
-            window.history.replaceState(
-                null,
-                "",
-                window.location.pathname + (query ? `?${query}` : ""),
-            );
-        }
     });
 
     onDestroy(() => {
@@ -135,11 +116,7 @@
                 </h2>
             </div>
             <div class="p-3">
-                <DashboardControls
-                    on:scan={handleScanTriggered}
-                    on:openRecovery={() => (showRecovery = true)}
-                    on:openHidden={() => (showHiddenManager = true)}
-                />
+                <DashboardControls on:scan={handleScanTriggered} />
             </div>
         </section>
 
@@ -151,20 +128,6 @@
             <LogViewer />
         </aside>
     </div>
-
-    {#if showRecovery}
-        <RecoveryModal
-            initialTab={recoveryInitialTab}
-            on:close={() => {
-                showRecovery = false;
-                recoveryInitialTab = null;
-            }}
-        />
-    {/if}
-
-    {#if showHiddenManager}
-        <HiddenManager on:close={() => (showHiddenManager = false)} />
-    {/if}
 </div>
 
 <style>

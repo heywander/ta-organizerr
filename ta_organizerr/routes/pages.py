@@ -1,7 +1,18 @@
 """Static page serving with extension whitelist + SPA-style page handlers."""
 from __future__ import annotations
 
-from flask import Blueprint, abort, current_app, redirect, send_from_directory
+import re
+from urllib.parse import urlencode
+
+from flask import (
+    Blueprint,
+    abort,
+    current_app,
+    redirect,
+    request,
+    send_from_directory,
+    session,
+)
 
 from ..auth import admin_exists, requires_auth
 
@@ -24,14 +35,45 @@ def _send(static_relative: str):
     )
 
 
+# Every signed-in page: its address and the built file that serves it.
+_PAGES = {
+    "/health": "health/index.html",
+    "/health/links": "health/links/index.html",
+    "/health/availability": "health/availability/index.html",
+    "/recovery": "recovery/index.html",
+    "/recovery/salvage": "recovery/salvage/index.html",
+    "/maintenance": "maintenance/index.html",
+    "/maintenance/channels": "maintenance/channels/index.html",
+    "/maintenance/hidden": "maintenance/hidden/index.html",
+    "/maintenance/transcode": "maintenance/transcode/index.html",
+    "/maintenance/log": "maintenance/log/index.html",
+}
+
+# Addresses from before the pages were grouped into areas. Bookmarks and
+# links in old alerts keep working; the query string travels with them.
+_MOVED = {
+    "/reconciliation": "/health/links",
+    "/availability": "/health/availability",
+    "/salvage": "/recovery/salvage",
+    "/transcode": "/maintenance/transcode",
+}
+
+_RECOVERY_TAB_RE = re.compile(r"^[a-z]{1,20}$")
+
+
 @bp.route("/")
 def index():
     # Auth-gate manually so we can also short-circuit to /setup when no admin exists.
-    from flask import session
     if not admin_exists():
         return redirect("/setup")
     if not session.get("logged_in"):
         return redirect("/login")
+    # Recovery used to open over the library page as /?recovery=<tab>.
+    old_tab = request.args.get("recovery")
+    if old_tab is not None:
+        if _RECOVERY_TAB_RE.fullmatch(old_tab):
+            return redirect("/recovery?" + urlencode({"tab": old_tab}))
+        return redirect("/recovery")
     return _send("index.html")
 
 
@@ -49,40 +91,27 @@ def setup_page():
     return _send("setup/index.html")
 
 
-@bp.route("/maintenance")
-@requires_auth
-def maintenance_page():
-    return _send("maintenance/index.html")
+def _page_view(static_relative: str):
+    @requires_auth
+    def view():
+        return _send(static_relative)
+
+    return view
 
 
-@bp.route("/transcode")
-@requires_auth
-def transcode_page():
-    return _send("transcode/index.html")
+def _moved_view(new_path: str):
+    def view():
+        query = request.query_string.decode("utf-8", "replace")
+        return redirect(f"{new_path}?{query}" if query else new_path)
+
+    return view
 
 
-@bp.route("/reconciliation")
-@requires_auth
-def reconciliation_page():
-    return _send("reconciliation/index.html")
+for _path, _file in _PAGES.items():
+    bp.add_url_rule(_path, endpoint="page:" + _path, view_func=_page_view(_file))
 
-
-@bp.route("/salvage")
-@requires_auth
-def salvage_page():
-    return _send("salvage/index.html")
-
-
-@bp.route("/availability")
-@requires_auth
-def availability_page():
-    return _send("availability/index.html")
-
-
-@bp.route("/health")
-@requires_auth
-def health_page():
-    return _send("health/index.html")
+for _old, _new in _MOVED.items():
+    bp.add_url_rule(_old, endpoint="moved:" + _old, view_func=_moved_view(_new))
 
 
 @bp.route("/<path:path>")

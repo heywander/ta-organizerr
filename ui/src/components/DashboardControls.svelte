@@ -81,20 +81,10 @@
         {scanning ? "Submitting…" : "Run full scan"}
     </button>
 
-    <div class="operation-segments">
-        <button class="button" on:click={checkOrphans} disabled={checkingOrphans}>
-            <i class="bi bi-link-45deg" aria-hidden="true"></i>
-            {checkingOrphans ? "Checking…" : "Check links"}
-        </button>
-        <button class="button" on:click={() => dispatch("openRecovery")}>
-            <i class="bi bi-life-preserver" aria-hidden="true"></i>
-            Recovery
-        </button>
-        <button class="button" on:click={() => dispatch("openHidden")}>
-            <i class="bi bi-eye-slash" aria-hidden="true"></i>
-            Hidden
-        </button>
-    </div>
+    <button class="button" on:click={checkOrphans} disabled={checkingOrphans}>
+        <i class="bi bi-link-45deg" aria-hidden="true"></i>
+        {checkingOrphans ? "Checking…" : "Check links"}
+    </button>
 
     {#if scanResult}
         <div
@@ -127,22 +117,6 @@
 
     .operation-primary {
         width: 100%;
-    }
-
-    .operation-segments {
-        display: grid;
-        grid-template-columns: repeat(3, minmax(0, 1fr));
-    }
-
-    .operation-segments :global(.button) {
-        min-width: 0;
-        padding-inline: 6px;
-        border-right-width: 0;
-        font-size: 11px;
-    }
-
-    .operation-segments :global(.button:last-child) {
-        border-right-width: 1px;
     }
 
     .operation-result {
@@ -190,23 +164,10 @@
     }
 
     @media (max-width: 600px) {
-        .operation-primary,
-        .operation-segments :global(.button) {
+        .operations-grid :global(.button),
+        .operations-grid :global(.button-primary) {
             min-height: 44px;
             font-size: 13px;
-        }
-
-        .operation-segments {
-            grid-template-columns: repeat(2, minmax(0, 1fr));
-            gap: 6px;
-        }
-
-        .operation-segments :global(.button) {
-            border-right-width: 1px;
-        }
-
-        .operation-segments :global(.button:last-child) {
-            grid-column: 1 / -1;
         }
 
         .operation-result {

@@ -1,0 +1,8 @@
+---
+import Layout from "../../layouts/Layout.astro";
+import TranscodeManager from "../../components/TranscodeManager.svelte";
+---
+
+<Layout title="Transcode">
+    <TranscodeManager client:only="svelte" />
+</Layout>

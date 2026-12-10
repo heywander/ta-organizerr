@@ -2,6 +2,8 @@
 import "../styles/global.css";
 import JobsIndicator from "../components/JobsIndicator.svelte";
 import SourceHealthIndicator from "../components/SourceHealthIndicator.svelte";
+import SubNav from "../components/ui/SubNav.svelte";
+import { NAV_AREAS, locate } from "../lib/nav";
 
 interface Props {
     title: string;
@@ -10,6 +12,7 @@ interface Props {
 const { title } = Astro.props;
 const path = Astro.url.pathname.replace(/\/+$/, "") || "/";
 const isAuthPage = path === "/login" || path === "/setup";
+const { area: currentArea, tab: currentTab } = locate(path);
 ---
 
 <!doctype html>
@@ -61,62 +64,23 @@ const isAuthPage = path === "/login" || path === "/setup";
                                     aria-label="Primary navigation"
                                     data-open="false"
                                 >
-                                <a
-                                    href="/"
-                                    aria-label="Library"
-                                    aria-current={path === "/" ? "page" : undefined}
-                                >
-                                    <i class="bi bi-grid-1x2-fill"></i>
-                                    <span class="nav-label">Library</span>
-                                </a>
-                                <a
-                                    href="/transcode"
-                                    aria-label="Transcode"
-                                    aria-current={path === "/transcode" ? "page" : undefined}
-                                >
-                                    <i class="bi bi-film"></i>
-                                    <span class="nav-label">Transcode</span>
-                                </a>
-                                <a
-                                    href="/maintenance"
-                                    aria-label="Maintenance"
-                                    aria-current={path === "/maintenance" ? "page" : undefined}
-                                >
-                                    <i class="bi bi-tools"></i>
-                                    <span class="nav-label">Maintenance</span>
-                                </a>
-                                <a
-                                    href="/reconciliation"
-                                    aria-label="Link Reconciliation"
-                                    aria-current={path === "/reconciliation" ? "page" : undefined}
-                                >
-                                    <i class="bi bi-link-45deg"></i>
-                                    <span class="nav-label">Links</span>
-                                </a>
-                                <a
-                                    href="/salvage"
-                                    aria-label="Media Salvage"
-                                    aria-current={path === "/salvage" ? "page" : undefined}
-                                >
-                                    <i class="bi bi-life-preserver"></i>
-                                    <span class="nav-label">Salvage</span>
-                                </a>
-                                <a
-                                    href="/availability"
-                                    aria-label="Channel and video availability"
-                                    aria-current={path === "/availability" ? "page" : undefined}
-                                >
-                                    <i class="bi bi-broadcast-pin"></i>
-                                    <span class="nav-label">Availability</span>
-                                </a>
-                                <a
-                                    href="/health"
-                                    aria-label="Source health"
-                                    aria-current={path === "/health" ? "page" : undefined}
-                                >
-                                    <i class="bi bi-heart-pulse"></i>
-                                    <span class="nav-label">Health</span>
-                                </a>
+                                {
+                                    NAV_AREAS.map((area) => (
+                                        <a
+                                            href={area.path}
+                                            aria-current={
+                                                currentArea?.id !== area.id
+                                                    ? undefined
+                                                    : path === area.path
+                                                      ? "page"
+                                                      : "true"
+                                            }
+                                        >
+                                            <i class={`bi ${area.icon}`} aria-hidden="true"></i>
+                                            <span class="nav-label">{area.label}</span>
+                                        </a>
+                                    ))
+                                }
                                 <button id="logout-btn" type="button" aria-label="Sign out">
                                     <i class="bi bi-box-arrow-right"></i>
                                     <span class="nav-label">Sign out</span>
@@ -126,16 +90,20 @@ const isAuthPage = path === "/login" || path === "/setup";
                         )
                     }
 
+                    <span class="app-header__spacer" aria-hidden="true"></span>
                     {!isAuthPage && <JobsIndicator client:only="svelte" />}
                     {!isAuthPage && <SourceHealthIndicator client:only="svelte" />}
 
-                    <div class="connection-state" aria-label="Session state">
-                        <span class="connection-state__dot"></span>
-                        <span class="connection-state__label">
-                            {isAuthPage ? "Local access" : "Session active"}
-                        </span>
-                    </div>
                 </div>
+                {
+                    !isAuthPage && currentArea && currentArea.tabs.length > 0 && (
+                        <SubNav
+                            client:load
+                            area={currentArea.id}
+                            current={currentTab?.id ?? null}
+                        />
+                    )
+                }
             </header>
 
             <main class="app-main">

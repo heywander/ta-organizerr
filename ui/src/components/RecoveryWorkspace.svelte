@@ -1,17 +1,14 @@
 <script lang="ts">
-    import { createEventDispatcher, onMount, onDestroy, tick } from "svelte";
+    import { onMount, onDestroy, tick } from "svelte";
     import RecoveredChannelWorkflow from "./RecoveredChannelWorkflow.svelte";
     import SourceChannelPicker from "./SourceChannelPicker.svelte";
     import RecoveryJobs from "./RecoveryJobs.svelte";
     import { fetchRecoveryJobOverview } from "../lib/recoveryJobs";
+    import { subnavControl } from "../lib/subnav";
     import {
         normalizeRecoveredChannelInvestigation,
         type RecoveredChannelInvestigation,
     } from "../lib/recoveredChannel";
-    const dispatch = createEventDispatcher();
-
-    export let initialTab: string | null = null;
-
     type RecoveryTab =
         | "unindexed"
         | "rebuild"
@@ -44,14 +41,48 @@
 
     // Tabs that work on channel investigations rather than on a file scan.
     const investigationTabs: RecoveryTab[] = ["rebuild", "jobs"];
-    const tabLabels: Partial<Record<RecoveryTab, string>> = {
-        rebuild: "Rebuild channels",
-        jobs: "Jobs",
+
+    // The sub-tab row under the top bar has one "Clean up" entry for the four
+    // views that tidy up after a scan; a switch inside it picks between them.
+    const cleanupTabs: RecoveryTab[] = ["rescue", "redundant", "lost", "channels"];
+    const cleanupLabels: Record<string, { label: string; about: string }> = {
+        rescue: {
+            label: "Only copies",
+            about: "Real files in the library folders whose TubeArchivist download is gone.",
+        },
+        redundant: {
+            label: "Duplicates",
+            about: "Real files in the library folders that TubeArchivist still has a download for.",
+        },
+        lost: {
+            label: "Marked lost",
+            about: "Downloads for videos you marked as lost media.",
+        },
+        channels: {
+            label: "By channel",
+            about: "Browse one indexed channel and remove individual videos.",
+        },
     };
 
-    let activeTab: RecoveryTab = recoveryTabs.includes(initialTab as RecoveryTab)
-        ? (initialTab as RecoveryTab)
-        : "unindexed";
+    function tabFromLocation(): { tab: RecoveryTab; caseId: string } {
+        if (typeof window === "undefined") return { tab: "unindexed", caseId: "" };
+        const params = new URLSearchParams(window.location.search);
+        const requested = params.get("tab") || "";
+        const view = params.get("view") || "";
+        let tab: RecoveryTab = "unindexed";
+        if (requested === "cleanup") {
+            tab = cleanupTabs.includes(view as RecoveryTab)
+                ? (view as RecoveryTab)
+                : "rescue";
+        } else if (recoveryTabs.includes(requested as RecoveryTab)) {
+            tab = requested as RecoveryTab;
+        }
+        const caseId = params.get("case") || "";
+        return { tab, caseId: /^[A-Za-z0-9_-]{1,64}$/.test(caseId) ? caseId : "" };
+    }
+
+    const startingPoint = tabFromLocation();
+    let activeTab: RecoveryTab = startingPoint.tab;
     let activeJobCount = 0;
     let scanning = false;
     let status = "idle";
@@ -73,7 +104,7 @@
     let channelRequestSequence = 0;
     let channelAbortController: AbortController | null = null;
     let selectedUnindexedChannel = "";
-    let recoveredChannelWorkflowId = "";
+    let recoveredChannelWorkflowId = startingPoint.caseId;
     let recoveredChannelWorkflowDirty = false;
     let recoveredInventoryRefreshRequested = false;
     let savedRecoveredCases: RecoveredChannelInvestigation[] = [];
@@ -98,11 +129,7 @@
     let previewMode: "video" | "audio" = "video";
     let previewRequestSequence = 0;
     let previewAbortController: AbortController | null = null;
-    let recoveryCloseButton: HTMLButtonElement | null = null;
-    let recoveryWorkspace: HTMLElement | null = null;
     let previewDialog: HTMLElement | null = null;
-    let modalReturnFocus: HTMLElement | null = null;
-    let previousBodyOverflow = "";
 
     // Permissions state
     let permissions: any = null;
@@ -264,17 +291,12 @@
         }
     }
 
-    function closeRecoveryModal() {
-        if (
-            recoveredChannelWorkflowId &&
-            recoveredChannelWorkflowDirty &&
-            !confirm(
-                "Close Recovery and discard unsaved expected-duration edits?",
-            )
-        )
-            return;
-        closePreview(false);
-        dispatch("close");
+    // Leaving the page with unsaved expected-duration edits asks first.
+    function handleBeforeUnload(event: BeforeUnloadEvent) {
+        if (recoveredChannelWorkflowId && recoveredChannelWorkflowDirty) {
+            event.preventDefault();
+            event.returnValue = "";
+        }
     }
 
     function openPreview(item: RecoveryItem, mode: "video" | "audio" = "video") {
@@ -412,20 +434,21 @@
             "The media could not be loaded. It may be missing or unreadable.";
     }
 
+    // Only the preview is a dialog now; the workspace itself is the page.
     function handleWindowKeydown(event: KeyboardEvent) {
+        if (!previewItem) return;
         if (event.key === "Tab") {
             trapModalFocus(event);
             return;
         }
         if (event.key === "Escape") {
             event.preventDefault();
-            if (previewItem) closePreview();
-            else closeRecoveryModal();
+            closePreview();
         }
     }
 
     function trapModalFocus(event: KeyboardEvent) {
-        const root = previewItem ? previewDialog : recoveryWorkspace;
+        const root = previewDialog;
         if (!root) return;
         const focusable = Array.from(
             root.querySelectorAll<HTMLElement>(
@@ -604,8 +627,7 @@
         );
         cancelPreviewRequest();
         unloadPreviewMedia();
-        document.body.style.overflow = previousBodyOverflow;
-        if (modalReturnFocus?.isConnected) modalReturnFocus.focus();
+        subnavControl.set(null);
     });
 
     async function runRecoveryAction(
@@ -818,9 +840,8 @@
         if (!investigationTabs.includes(activeTab) && event.detail.changed && !recoveredInventoryRefreshRequested)
             void startScan();
         void tick().then(() => {
-            if (activeTab === "jobs")
-                document.getElementById("recovery-tab-jobs")?.focus();
-            else if (activeTab === "rebuild")
+            if (activeTab === "jobs") return;
+            if (activeTab === "rebuild")
                 document.getElementById("rebuild-source-channel")?.focus();
             else if (investigateChannelButton && !investigateChannelButton.disabled)
                 investigateChannelButton.focus();
@@ -850,7 +871,14 @@
     }
 
     function selectRecoveryTab(tab: RecoveryTab, focusTab = false) {
+        if (
+            recoveredChannelWorkflowId &&
+            recoveredChannelWorkflowDirty &&
+            !confirm("Leave this investigation and discard unsaved expected-duration edits?")
+        )
+            return;
         recoveredChannelWorkflowId = "";
+        recoveredChannelWorkflowDirty = false;
         activeTab = tab;
         selectedPaths = new Set();
         resetMobileBatch();
@@ -862,22 +890,71 @@
     }
 
     function handleTabKeydown(event: KeyboardEvent, tab: RecoveryTab) {
-        const currentIndex = recoveryTabs.indexOf(tab);
+        const currentIndex = cleanupTabs.indexOf(tab);
         let nextIndex: number | null = null;
         if (event.key === "ArrowRight") {
-            nextIndex = (currentIndex + 1) % recoveryTabs.length;
+            nextIndex = (currentIndex + 1) % cleanupTabs.length;
         } else if (event.key === "ArrowLeft") {
             nextIndex =
-                (currentIndex - 1 + recoveryTabs.length) % recoveryTabs.length;
+                (currentIndex - 1 + cleanupTabs.length) % cleanupTabs.length;
         } else if (event.key === "Home") {
             nextIndex = 0;
         } else if (event.key === "End") {
-            nextIndex = recoveryTabs.length - 1;
+            nextIndex = cleanupTabs.length - 1;
         }
         if (nextIndex === null) return;
         event.preventDefault();
-        selectRecoveryTab(recoveryTabs[nextIndex], true);
+        selectRecoveryTab(cleanupTabs[nextIndex], true);
     }
+
+    // The sub-tab row under the top bar belongs to the layout. This page
+    // tells it which entry is current and switches tabs without a reload.
+    let lastCleanupTab: RecoveryTab = cleanupTabs.includes(startingPoint.tab)
+        ? startingPoint.tab
+        : "rescue";
+    $: if (cleanupTabs.includes(activeTab)) lastCleanupTab = activeTab;
+    $: navTab = cleanupTabs.includes(activeTab) ? "cleanup" : activeTab;
+
+    function selectNavTab(tabId: string): boolean {
+        if (tabId === "cleanup") selectRecoveryTab(lastCleanupTab);
+        else if (recoveryTabs.includes(tabId as RecoveryTab))
+            selectRecoveryTab(tabId as RecoveryTab);
+        else return false; // another page, such as Salvage a file
+        return true;
+    }
+
+    $: subnavControl.set({
+        area: "recovery",
+        current: navTab,
+        counts: {
+            unindexed: results.unindexed?.length || 0,
+            jobs: activeJobCount,
+            cleanup:
+                (results.rescue?.length || 0) +
+                (results.redundant?.length || 0) +
+                (results.lost?.length || 0),
+        },
+        select: selectNavTab,
+    });
+
+    // Keep the address in step so a reload, or a shared link, lands on the
+    // same tab and the same channel investigation.
+    function syncLocation(tab: RecoveryTab, caseId: string) {
+        if (typeof window === "undefined") return;
+        const params = new URLSearchParams();
+        if (cleanupTabs.includes(tab)) {
+            params.set("tab", "cleanup");
+            if (tab !== "rescue") params.set("view", tab);
+        } else if (tab !== "unindexed") {
+            params.set("tab", tab);
+        }
+        if (caseId) params.set("case", caseId);
+        const query = params.toString();
+        const next = window.location.pathname + (query ? `?${query}` : "");
+        if (next !== window.location.pathname + window.location.search)
+            window.history.replaceState(null, "", next);
+    }
+    $: syncLocation(activeTab, recoveredChannelWorkflowId);
 
     $: unindexedChannelSummary = summarizeUnindexedChannels(
         results.unindexed || [],
@@ -929,12 +1006,6 @@
         : [];
 
     onMount(() => {
-        modalReturnFocus =
-            document.activeElement instanceof HTMLElement
-                ? document.activeElement
-                : null;
-        previousBodyOverflow = document.body.style.overflow;
-        document.body.style.overflow = "hidden";
         mobileMediaQuery = window.matchMedia(MOBILE_QUERY);
         mobileView = mobileMediaQuery.matches;
         mobileMediaQuery.addEventListener("change", handleMobileViewChange);
@@ -946,18 +1017,14 @@
             })
             .catch(() => {});
         checkPermissions();
-        void tick().then(() => recoveryCloseButton?.focus());
     });
 </script>
 
-<svelte:window on:keydown={handleWindowKeydown} />
+<svelte:window on:keydown={handleWindowKeydown} on:beforeunload={handleBeforeUnload} />
 
 <div class="recovery-overlay">
-    <div
-        bind:this={recoveryWorkspace}
+    <section
         class="recovery-workspace"
-        role="dialog"
-        aria-modal="true"
         aria-labelledby="recovery-title"
         aria-hidden={previewItem ? "true" : undefined}
         inert={previewItem !== null}
@@ -965,20 +1032,11 @@
         <header class="recovery-header">
             <div class="recovery-heading">
                 <i class="bi bi-bandaid" aria-hidden="true"></i>
-                <h2 id="recovery-title">Recovery</h2>
+                <h1 id="recovery-title">Recovery</h1>
                 {#if destructMode}
                     <span class="destruct-state">Destruct mode active</span>
                 {/if}
             </div>
-            <button
-                bind:this={recoveryCloseButton}
-                on:click={closeRecoveryModal}
-                class="icon-button"
-                aria-label="Close recovery workspace"
-                title="Close recovery workspace"
-            >
-                <i class="bi bi-x-lg" aria-hidden="true"></i>
-            </button>
         </header>
 
         <!-- Permission Warnings -->
@@ -1058,8 +1116,9 @@
         </div>
         {/if}
 
-        <div class="recovery-tabs" role="tablist" aria-label="Recovery views">
-            {#each recoveryTabs as tab}
+        {#if navTab === "cleanup"}
+        <div class="recovery-tabs" role="tablist" aria-label="Clean up views">
+            {#each cleanupTabs as tab}
                 <button
                     id={`recovery-tab-${tab}`}
                     class:active={activeTab === tab}
@@ -1067,29 +1126,28 @@
                     aria-selected={activeTab === tab}
                     aria-controls="recovery-tab-panel"
                     tabindex={activeTab === tab ? 0 : -1}
+                    title={cleanupLabels[tab].about}
                     on:click={() => selectRecoveryTab(tab)}
                     on:keydown={(event) => handleTabKeydown(event, tab)}
                 >
-                    {tabLabels[tab] || tab}
-                    {#if tab === "jobs"}
-                        {#if activeJobCount > 0}
-                            <span class="tab-count" title="Running and queued jobs">{activeJobCount}</span>
-                        {/if}
-                    {:else if tab !== 'channels' && tab !== 'rebuild'}
+                    {cleanupLabels[tab].label}
+                    {#if tab !== "channels"}
                         <span class="tab-count">{results[tab]?.length || 0}</span>
                     {/if}
                 </button>
             {/each}
         </div>
+        <p class="cleanup-about">{cleanupLabels[activeTab]?.about ?? ""}</p>
+        {/if}
         {/if}
 
         <div
             id="recovery-tab-panel"
             class="workspace-content"
             class:workflow-active={Boolean(recoveredChannelWorkflowId)}
-            role={recoveredChannelWorkflowId ? "region" : "tabpanel"}
+            role={recoveredChannelWorkflowId ? "region" : navTab === "cleanup" ? "tabpanel" : undefined}
             aria-label={recoveredChannelWorkflowId ? "Recovered channel workflow" : undefined}
-            aria-labelledby={recoveredChannelWorkflowId ? undefined : `recovery-tab-${activeTab}`}
+            aria-labelledby={!recoveredChannelWorkflowId && navTab === "cleanup" ? `recovery-tab-${activeTab}` : undefined}
         >
             {#if recoveredChannelWorkflowId}
                 <RecoveredChannelWorkflow
@@ -1393,7 +1451,7 @@
                                         {#if activeTab === "unindexed" && itemPath(item)}
                                             <a
                                                 class="row-action salvage-action"
-                                                href={`/salvage?path=${encodeURIComponent(item.path)}`}
+                                                href={`/recovery/salvage?path=${encodeURIComponent(item.path)}`}
                                                 aria-label={`Open ${previewName(item)} in Media Salvage`}
                                                 title="Inspect without modifying the source"
                                             >
@@ -1469,7 +1527,7 @@
                 </div>
             {/if}
         </div>
-    </div>
+    </section>
 
     {#if previewItem}
         <section
@@ -1505,7 +1563,7 @@
 
                 <div class="preview-body">
                     <div class="preview-context" aria-label="Media context">
-                        <span>{activeTab === "channels" ? "Channel archive" : activeTab}</span>
+                        <span>{cleanupLabels[activeTab]?.label ?? (activeTab === "unindexed" ? "Unindexed" : "Recovered channel")}</span>
                         {#if previewItem.video_id}
                             <span>ID {previewItem.video_id}</span>
                         {/if}
@@ -1628,14 +1686,7 @@
         --danger-hover: #5a3830;
         --danger-rule: #8b5a4e;
         --danger-text: #f0d7cf;
-        position: fixed;
-        inset: 0;
-        z-index: 100;
-        display: grid;
-        place-items: center;
-        padding: 8px;
         color: var(--text);
-        background: rgb(34 39 30 / 92%);
         font-family: Tahoma, Verdana, Arial, sans-serif;
         font-size: 12px;
         line-height: 1.35;
@@ -1665,11 +1716,13 @@
         outline-offset: -2px;
     }
 
+    /* The tables scroll inside the workspace, so it fills what the top bar,
+       the sub-tab row and the page padding leave of the window. */
     .recovery-workspace {
         display: flex;
-        width: min(1040px, 100%);
-        height: min(92dvh, 900px);
-        min-height: 360px;
+        width: 100%;
+        height: calc(100dvh - 106px);
+        min-height: 420px;
         flex-direction: column;
         overflow: hidden;
         background: var(--canvas);
@@ -1699,7 +1752,7 @@
         font-size: 14px;
     }
 
-    .recovery-heading h2 {
+    .recovery-heading h1 {
         margin: 0;
         color: var(--text);
         font-size: 14px;
@@ -1992,6 +2045,15 @@
         color: var(--text);
         background: var(--frame);
         border-color: var(--rule);
+    }
+
+    .cleanup-about {
+        margin: 0;
+        padding: 5px 9px;
+        color: var(--muted);
+        background: var(--surface);
+        border-bottom: 1px solid var(--rule-dim);
+        font-size: 11px;
     }
 
     .workspace-content {
@@ -2609,26 +2671,11 @@
     }
 
     @media (max-width: 640px) {
-        .recovery-overlay {
-            padding: 0;
-        }
-
         .recovery-workspace {
-            width: 100%;
-            height: 100dvh;
-            min-height: 0;
-            border-top: 0;
-            border-bottom: 0;
+            height: calc(100dvh - 116px - env(safe-area-inset-top) - env(safe-area-inset-bottom));
         }
 
-        .recovery-header {
-            min-height: 56px;
-            padding-top: max(5px, env(safe-area-inset-top));
-            padding-right: max(7px, env(safe-area-inset-right));
-            padding-left: max(10px, env(safe-area-inset-left));
-        }
-
-        .recovery-heading h2 {
+        .recovery-heading h1 {
             font-size: 13px;
         }
 

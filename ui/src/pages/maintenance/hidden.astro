@@ -1,0 +1,8 @@
+---
+import Layout from "../../layouts/Layout.astro";
+import HiddenManager from "../../components/HiddenManager.svelte";
+---
+
+<Layout title="Hidden channels">
+    <HiddenManager client:only="svelte" />
+</Layout>

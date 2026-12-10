@@ -1,7 +1,4 @@
 <script lang="ts">
-    import ChannelNames from "./ChannelNames.svelte";
-    import LogViewer from "./LogViewer.svelte";
-
     type TaskName = "symlinks" | "cleanup" | "scan";
     let runningTask: TaskName | null = null;
 
@@ -32,7 +29,7 @@
             });
             const data = await readResponse(res);
             if (data.status === "started") {
-                alert("Symlink repair started. Follow progress in the activity log.");
+                alert("Symlink repair started. Follow progress in Maintenance › Activity log.");
             } else {
                 alert(data.message || "The repair request did not start.");
             }
@@ -50,7 +47,7 @@
         try {
             const res = await fetch("/api/cleanup", { method: "POST" });
             await readResponse(res);
-            alert("Cleanup started. Follow progress in the activity log.");
+            alert("Cleanup started. Follow progress in Maintenance › Activity log.");
         } catch (error) {
             alert("Cleanup failed: " + error);
         } finally {
@@ -65,7 +62,7 @@
         try {
             const res = await fetch("/api/scan", { method: "POST" });
             await readResponse(res);
-            alert("Scan started. Follow progress in the activity log.");
+            alert("Scan started. Follow progress in Maintenance › Activity log.");
         } catch (error) {
             alert("Scan failed: " + error);
         } finally {
@@ -132,10 +129,6 @@
             </div>
         </div>
     </section>
-
-    <ChannelNames />
-
-    <LogViewer endpoint="/api/logs" title="Activity log" />
 </div>
 
 <style>

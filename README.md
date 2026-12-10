@@ -43,7 +43,7 @@ management, and optional FFmpeg transcoding.
 - Stages recovered videos and metadata into `/app/import`.
 - Can transcode media to H.264/AAC with FFmpeg, keeping the original
   filename and container so TubeArchivist's index stays valid.
-- Probes and remembers codecs so the Transcode page lists only files that
+- Probes and remembers codecs so **Maintenance → Transcode** lists only files that
   still need conversion.
 - Supports Docker and Unraid-style `PUID`/`PGID` ownership.
 
@@ -263,6 +263,22 @@ migration.
 
 ## Operations
 
+### Where things are
+
+The top bar has four areas. Each area except Library has a row of sub-tabs
+under the top bar.
+
+| Area | Sub-tabs |
+|---|---|
+| **Library** | Video list, totals, and **Run full scan** |
+| **Health** | **Files** (downloads that no longer play), **Links** (broken or stray links), **Online availability** (channels and videos gone from YouTube) |
+| **Recovery** | **Unindexed**, **Rebuild channels**, **Jobs**, **Clean up** (only copies, duplicates, marked lost, by channel), **Salvage a file** |
+| **Maintenance** | **Tasks**, **Channel names**, **Hidden channels**, **Transcode**, **Activity log** |
+
+Addresses from earlier versions (`/reconciliation`, `/availability`,
+`/salvage`, `/transcode`, and `/?recovery=<tab>`) redirect to the new pages.
+
+
 - The scheduler runs a full scan every `SCAN_INTERVAL` minutes.
 - Run one application worker, as configured by the supplied Dockerfile. Job
   threads and long-lived media reader leases are intentionally process-local;
@@ -291,7 +307,7 @@ migration.
 - Maintenance can remove empty folders and zero-byte invalid `video.*` files.
 - Orphan checks scan both target and hidden folders recursively.
 - Recovery can stage files plus `.info.json` metadata for TubeArchivist import.
-- The Transcode page lists linked videos that are not yet H.264/AAC. Run
+- **Maintenance → Transcode** lists linked videos that are not yet H.264/AAC. Run
   "Scan codecs" once to probe existing files; results are stored in the DB and
   survive rescans.
 - State-changing API requests must be same-origin (checked via `Origin` /

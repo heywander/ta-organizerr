@@ -1,52 +1,11 @@
 <script lang="ts">
-    import { createEventDispatcher, onDestroy, onMount } from "svelte";
-
-    export let show = false;
-
-    const dispatch = createEventDispatcher();
+    import { onMount } from "svelte";
 
     let hiddenChannels: string[] = [];
     let newChannel = "";
     let loading = true;
     let submitting = false;
     let error: string | null = null;
-    let closeButton: HTMLButtonElement;
-    let dialogElement: HTMLElement;
-    let modalReturnFocus: HTMLElement | null = null;
-    let previousBodyOverflow = "";
-
-    function closeModal() {
-        dispatch("close");
-    }
-
-    function handleKeydown(event: KeyboardEvent) {
-        if (event.key === "Tab") {
-            const focusable = Array.from(
-                dialogElement?.querySelectorAll<HTMLElement>(
-                    'button:not(:disabled), input:not(:disabled), select:not(:disabled), [href], [tabindex]:not([tabindex="-1"])',
-                ) || [],
-            );
-            const first = focusable[0];
-            const last = focusable[focusable.length - 1];
-            if (first && last) {
-                if (!dialogElement.contains(document.activeElement)) {
-                    event.preventDefault();
-                    (event.shiftKey ? last : first).focus();
-                } else if (event.shiftKey && document.activeElement === first) {
-                    event.preventDefault();
-                    last.focus();
-                } else if (!event.shiftKey && document.activeElement === last) {
-                    event.preventDefault();
-                    first.focus();
-                }
-            }
-            return;
-        }
-        if (event.key === "Escape") {
-            event.preventDefault();
-            closeModal();
-        }
-    }
 
     async function fetchHidden() {
         loading = true;
@@ -106,48 +65,19 @@
     }
 
     onMount(() => {
-        modalReturnFocus =
-            document.activeElement instanceof HTMLElement
-                ? document.activeElement
-                : null;
-        previousBodyOverflow = document.body.style.overflow;
-        document.body.style.overflow = "hidden";
         void fetchHidden();
-        closeButton?.focus();
-    });
-
-    onDestroy(() => {
-        document.body.style.overflow = previousBodyOverflow;
-        if (modalReturnFocus?.isConnected) modalReturnFocus.focus();
     });
 </script>
 
-<svelte:window on:keydown={handleKeydown} />
-
-<div class="modal-backdrop hidden-backdrop">
-    <section
-        bind:this={dialogElement}
-        class="modal-surface hidden-dialog"
-        role="dialog"
-        aria-modal="true"
-        aria-labelledby="hidden-channels-title"
-    >
+<section class="panel hidden-panel" aria-labelledby="hidden-channels-title">
         <header class="panel-header">
             <div>
-                <h2 class="section-title" id="hidden-channels-title">
+                <h1 class="section-title" id="hidden-channels-title">
                     <i class="bi bi-eye-slash"></i>
                     Hidden channels
-                </h2>
+                </h1>
                 <p class="section-description">Route selected channels outside the public library.</p>
             </div>
-            <button
-                bind:this={closeButton}
-                class="button-quiet icon-button"
-                on:click={closeModal}
-                aria-label="Close hidden channels"
-            >
-                <i class="bi bi-x-lg"></i>
-            </button>
         </header>
 
         <div class="hidden-body">
@@ -207,42 +137,17 @@
                 <div class="notice notice--error" role="alert">{error}</div>
             {/if}
         </div>
-
-        <footer class="hidden-footer">
-            <button class="button" on:click={closeModal}>Close</button>
-        </footer>
-    </section>
-</div>
+</section>
 
 <style>
-    .hidden-backdrop {
-        position: fixed;
-        inset: 0;
-        z-index: 90;
-        display: grid;
-        place-items: center;
-        padding: 16px;
-    }
-
-    .hidden-dialog {
-        display: flex;
-        width: min(560px, 100%);
-        max-height: calc(100dvh - 24px);
-        flex-direction: column;
-        overflow: hidden;
-    }
-
-    .icon-button {
-        width: 32px;
-        padding: 0;
+    .hidden-panel {
+        max-width: 640px;
     }
 
     .hidden-body {
         display: grid;
-        min-height: 0;
         gap: 12px;
         padding: 12px;
-        overflow-y: auto;
     }
 
     .hidden-body .notice {
@@ -279,8 +184,6 @@
     }
 
     .hidden-list {
-        max-height: min(330px, 45vh);
-        overflow-y: auto;
         border: 1px solid var(--line-soft);
         background: var(--page-deep);
     }
@@ -340,37 +243,7 @@
         text-align: center;
     }
 
-    .hidden-footer {
-        display: flex;
-        justify-content: flex-end;
-        padding: 8px 12px;
-        border-top: 1px solid var(--line-soft);
-        background: var(--surface-raised);
-    }
-
     @media (max-width: 480px) {
-        .hidden-backdrop {
-            padding: 0;
-        }
-
-        .hidden-dialog {
-            width: 100%;
-            height: 100dvh;
-            max-height: 100dvh;
-        }
-
-        .hidden-dialog > header {
-            min-height: 56px;
-            padding-top: max(7px, env(safe-area-inset-top));
-            padding-right: max(10px, env(safe-area-inset-right));
-            padding-left: max(10px, env(safe-area-inset-left));
-        }
-
-        .hidden-body {
-            padding-right: max(12px, env(safe-area-inset-right));
-            padding-left: max(12px, env(safe-area-inset-left));
-        }
-
         .hidden-body .notice {
             flex-wrap: wrap;
             overflow-wrap: anywhere;
@@ -392,14 +265,8 @@
             width: 100%;
         }
 
-        .icon-button,
-        .hidden-row button,
-        .hidden-footer button {
+        .hidden-row button {
             min-height: 44px;
-        }
-
-        .icon-button {
-            width: 44px;
         }
 
         .hidden-row {
@@ -417,15 +284,5 @@
             white-space: normal;
         }
 
-        .hidden-footer {
-            min-height: 60px;
-            padding-right: max(12px, env(safe-area-inset-right));
-            padding-bottom: max(8px, env(safe-area-inset-bottom));
-            padding-left: max(12px, env(safe-area-inset-left));
-        }
-
-        .hidden-footer button {
-            min-width: 104px;
-        }
     }
 </style>

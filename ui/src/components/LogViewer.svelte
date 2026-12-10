@@ -3,6 +3,8 @@
 
     export let endpoint = "/api/logs";
     export let title = "System log";
+    /** Fill the window: used where the log is the whole page. */
+    export let tall = false;
 
     let logs: string[] = [];
     let logEndRef: HTMLDivElement;
@@ -118,7 +120,7 @@
     }
 </script>
 
-<section class="panel log-panel" aria-labelledby="log-heading">
+<section class="panel log-panel" class:log-panel--tall={tall} aria-labelledby="log-heading">
     <header class="section-header log-panel__header">
         <h2 id="log-heading" class="section-title">
             <span
@@ -204,6 +206,10 @@
         padding: 3px 7px;
         border-left: 1px solid var(--line-soft);
         font-size: 10px;
+    }
+
+    .log-panel--tall .log-panel__body {
+        height: max(300px, calc(100dvh - 190px));
     }
 
     .log-panel__body {

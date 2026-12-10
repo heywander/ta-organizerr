@@ -87,7 +87,7 @@
         class="jobs-indicator"
         class:jobs-indicator--done={unseen > 0 && running + queued === 0}
         class:jobs-indicator--problem={unseenProblems > 0}
-        href="/?recovery=jobs"
+        href="/recovery?tab=jobs"
         aria-label={`${description} Open recovery jobs.`}
         title={description}
     >
