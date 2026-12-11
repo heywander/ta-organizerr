@@ -349,6 +349,56 @@ class AvailabilityDesignationTests(unittest.TestCase):
             ("none", "The Oversphere [Recovered]"),
         )
 
+    def test_a_recovered_channel_that_is_deleted_gets_both_markers(self) -> None:
+        component = "Gone Channel [Recovered]"
+        self._deleted_identity(component=component, provenance="recovered")
+        folder = self.target / component
+        folder.mkdir()
+        link = folder / f"{VIDEO_ID}.mp4"
+        link.symlink_to(f"/archive/{VIDEO_ID}.mp4")
+        with db.get_db() as conn:
+            conn.execute(
+                "INSERT INTO recovered_channel_cases (case_id, source_channel_id, "
+                "target_channel_name, target_component, created_by) "
+                "VALUES ('case', ?, 'Gone Channel', ?, 'tester')",
+                (CHANNEL_ID, component),
+            )
+            conn.execute(
+                "INSERT INTO videos (video_id, channel, channel_id, symlink, status) "
+                "VALUES (?, ?, ?, ?, 'recovered')",
+                (VIDEO_ID, component, CHANNEL_ID, str(link)),
+            )
+            conn.commit()
+
+        plan = availability_designation.build_designation_plan(CHANNEL_ID, "deleted")
+        self.assertTrue(plan["safe_to_apply"], plan["blockers"])
+        availability_designation.apply_designation(
+            CHANNEL_ID, plan["plan_token"], f"MARK DELETED {CHANNEL_ID}",
+            actor="tester", designation="deleted",
+        )
+
+        expected = "Gone Channel [Recovered] [Deleted]"
+        self.assertFalse(folder.exists())
+        self.assertTrue((self.target / expected / link.name).is_symlink())
+        with db.get_db() as conn:
+            identity = conn.execute(
+                "SELECT designation, storage_component FROM channel_identities WHERE channel_id = ?",
+                (CHANNEL_ID,),
+            ).fetchone()
+            case = conn.execute(
+                "SELECT target_component FROM recovered_channel_cases WHERE case_id = 'case'"
+            ).fetchone()
+        self.assertEqual((identity["designation"], identity["storage_component"]), ("deleted", expected))
+        self.assertEqual(case["target_component"], expected)
+
+        # Taking the label off again keeps the [Recovered] marker.
+        removal = availability_designation.build_designation_plan(CHANNEL_ID, "none")
+        availability_designation.apply_designation(
+            CHANNEL_ID, removal["plan_token"], f"REMOVE LABEL {CHANNEL_ID}",
+            actor="tester", designation="none",
+        )
+        self.assertTrue((self.target / component / link.name).is_symlink())
+
     def test_each_label_needs_its_own_kind_of_evidence(self) -> None:
         self._deleted_identity()
         as_terminated = availability_designation.build_designation_plan(CHANNEL_ID, "terminated")

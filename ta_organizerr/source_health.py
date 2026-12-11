@@ -555,11 +555,13 @@ def _set_storage_problem(
 
 
 def _collect_entries(
-    excluded_channels: set[str], channel: str | None = None
+    excluded: dict[str, set[str]], channel: str | None = None
 ) -> tuple[dict[str, dict[str, Any]], set[str]]:
     """List checkable source files as ``{video_id: entry}`` plus all IDs seen.
 
-    With ``channel``, only that channel's folder is listed.
+    ``excluded`` maps a channel folder to the video IDs in it that belong to
+    a recovered-channel investigation. With ``channel``, only that channel's
+    folder is listed.
     """
     entries: dict[str, dict[str, Any]] = {}
     present: set[str] = set()
@@ -574,9 +576,11 @@ def _collect_entries(
         except ValueError:
             continue
         channel_dir = relative.parts[0] if len(relative.parts) > 1 else None
-        if channel_dir in excluded_channels:
-            # Recovered-channel folders are not managed by TubeArchivist and
-            # have their own inspection workflow.
+        if video_id in excluded.get(channel_dir or "", ()):
+            # A file that belongs to a recovered-channel investigation is not
+            # managed by TubeArchivist and has its own inspection workflow.
+            # Other files in the same folder, which TubeArchivist still
+            # knows, are checked like any other.
             continue
         present.add(video_id)
         if video_id in entries:
@@ -631,10 +635,12 @@ def _run_quick_sweep_locked(
                 else conn.execute("SELECT * FROM source_health")
             )
         }
-        excluded = {
-            row["source_channel_id"]
-            for row in conn.execute("SELECT source_channel_id FROM recovered_channel_cases")
-        }
+        excluded: dict[str, set[str]] = {}
+        for row in conn.execute(
+            "SELECT c.source_channel_id, i.video_id FROM recovered_channel_items AS i "
+            "JOIN recovered_channel_cases AS c ON c.case_id = i.case_id"
+        ):
+            excluded.setdefault(row["source_channel_id"], set()).add(row["video_id"])
         active = {
             row["video_id"]
             for row in conn.execute(
@@ -645,8 +651,6 @@ def _run_quick_sweep_locked(
         }
     if not SOURCE_DIR.is_dir():
         return _set_storage_problem(now, "The source folder is not available.")
-    if scoped and channel in excluded:
-        return {"status": "skipped", "message": "Recovered-channel folders are not checked here."}
     entries, present = _collect_entries(excluded, channel)
     if scoped and not present:
         # The folder is gone or empty. The library sweep decides what that

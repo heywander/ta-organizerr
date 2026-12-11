@@ -272,19 +272,38 @@ class QuickSweepTests(SourceHealthTestCase):
         self.media(name="no id here.mp4")
         self.media(SECOND)
         self.media(SECOND, channel=OTHER_CHANNEL)
+        # A channel with a recovered-channel investigation: the investigation's
+        # own file is left to it, but a file TubeArchivist still manages in
+        # the same folder is checked like any other.
+        mixed_channel = "UC" + "r" * 22
         recovered = "zyxwvutsrqp"
-        self.media(recovered, channel="UC" + "r" * 22)
+        still_managed = "ponmlkjihgf"
+        recovered_path = self.media(recovered, channel=mixed_channel)
+        self.media(still_managed, channel=mixed_channel)
         with db.get_db() as conn:
             conn.execute(
                 "INSERT INTO recovered_channel_cases (case_id, source_channel_id, "
                 "target_channel_name, target_component) VALUES ('c1', ?, 'Lost', 'Lost [Recovered]')",
-                ("UC" + "r" * 22,),
+                (mixed_channel,),
+            )
+            conn.execute(
+                "INSERT INTO recovered_channel_items (item_id, case_id, video_id, source_path, "
+                "suffix, size_bytes, device, inode, mtime_ns, ctime_ns) "
+                "VALUES ('i1', 'c1', ?, ?, '.mp4', 1, 1, 1, 1, 1)",
+                (recovered, str(recovered_path)),
             )
             conn.commit()
-        self.assertEqual(source_health.run_quick_sweep(T0)["checked"], 1)
+        self.assertEqual(source_health.run_quick_sweep(T0)["checked"], 2)
         self.assertIsNotNone(self.row(VIDEO))
         self.assertIsNone(self.row(SECOND))
         self.assertIsNone(self.row(recovered))
+        self.assertIsNotNone(self.row(still_managed))
+        # A channel check on that folder covers the managed file too.
+        scoped = source_health.run_quick_sweep(
+            T0 + timedelta(minutes=5), force=True, channel=mixed_channel
+        )
+        self.assertEqual(scoped["status"], "completed")
+        self.assertEqual(scoped["checked"], 1)
 
         with patch.object(source_health, "SOURCE_HEALTH_SETTLE_MINUTES", 60):
             self.media("AAAAAAAAAAA")

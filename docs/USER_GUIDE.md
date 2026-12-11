@@ -232,6 +232,27 @@ named by video ID.
 5. **Step 4, Organize.** Review the plan and publish. TubeSorter creates
    `Your Channel Name [Recovered]/` in the library with a link per video.
 
+**If the channel is already in your library.** Sometimes TubeArchivist
+still knows some of a channel's videos and has lost others. Step 1 then
+shows "This channel is already in your library" and asks you to choose,
+because a channel has one folder:
+
+- **Move everything under `Name [Recovered]`.** On the next scan the videos
+  TubeArchivist still knows, streams included, are re-linked under the new
+  folder and the old folder is emptied. Your media server will see them move.
+- **Keep the existing folder.** Nothing moves; the recovered videos are added
+  to the folder you already have. This opens "Pair with a channel folder
+  that already exists".
+
+Either way the downloads are not touched, and File health keeps checking
+the videos TubeArchivist still manages. If the old folder is left behind
+with only a poster or similar in it, **Maintenance → Tasks → Find leftover
+folders** lists it and can remove it.
+
+A recovered channel can also be labelled when it leaves YouTube: the marker
+is added after the first, as in `Name [Recovered] [Deleted]`. See
+[A channel is gone from YouTube](#a-channel-is-gone-from-youtube).
+
 A named video's link is called `2025-06-17 - Title [videoID].mp4`; an unnamed
 one keeps the bare `videoID.mp4`. You can name videos, and rename the channel,
 before or after publishing. The original downloads stay where they are.
@@ -325,7 +346,7 @@ one unimportant video first.
 
 | Sub-tab | What it is for |
 |---|---|
-| **Tasks** | **Repair symlinks**, **Remove empty folders**, and **Check links** (counts links whose file is gone; changes nothing). |
+| **Tasks** | **Repair symlinks**, **Remove empty folders**, **Check links** (counts links whose file is gone; changes nothing), and **Find leftover folders** (old channel folders with no links or media left, only stray files such as posters; each can be removed after you confirm the list of files). |
 | **Channel names** | Channels that were renamed on YouTube, or that share a name. A renamed channel keeps its folder until you press **Use new name**. |
 | **Hidden channels** | Channels listed here are linked under `hidden/` instead of `target/`, to keep them out of a shared library. Takes effect on the next scan. |
 | **Transcode** | Converts videos that are not H.264/AAC so they play everywhere. This **replaces the download in place** and cannot be undone. |

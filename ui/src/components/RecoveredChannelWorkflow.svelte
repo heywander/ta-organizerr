@@ -132,6 +132,14 @@
     const ATTACH_ERROR_PREFIX = "Existing Target folder could not be";
     // Whether the pairing section is open; follows the <details> element.
     let pairingOpen = false;
+    // What the library already holds for this channel, and what the
+    // administrator chose to do about it: "move" everything under the new
+    // [Recovered] folder, or "pair" with the folder that exists.
+    let libraryPresence: {
+        videos: number;
+        folders: { root: string; name: string; videos: number }[];
+    } | null = null;
+    let libraryChoice: "" | "move" | "pair" = "";
 
     function asRecord(value: unknown): Record<string, unknown> {
         return value && typeof value === "object" && !Array.isArray(value)
@@ -239,11 +247,13 @@
         void closeLikelyPlanConfirmation();
     }
 
-    function requestedTargetComponent(): string {
-        const name = targetChannelName.trim();
+    function recoveredComponentFor(value: string): string {
+        const name = value.trim();
         if (!name) return "Channel name [Recovered]";
         return /\[Recovered\]$/i.test(name) ? name : `${name} [Recovered]`;
     }
+    // Follows the name as it is typed.
+    $: requestedComponent = recoveredComponentFor(targetChannelName);
 
     function casePath(suffix = ""): string {
         return `${API_ROOT}/${encodeURIComponent(investigation?.id || "")}${suffix}`;
@@ -329,6 +339,20 @@
                     case: matching,
                 });
                 if (summary.id) await loadCase(summary.id, true);
+            } else {
+                // A new investigation: does this channel already have videos
+                // in the library? That changes what "Continue" will do.
+                try {
+                    const presence = await request(
+                        `${API_ROOT}/source-channels/${encodeURIComponent(sourceChannelId)}/library`,
+                    );
+                    libraryPresence = {
+                        videos: Number(presence?.videos) || 0,
+                        folders: Array.isArray(presence?.folders) ? presence.folders : [],
+                    };
+                } catch {
+                    libraryPresence = null; // The server still refuses a silent move.
+                }
             }
         } catch (value) {
             error = `Could not check for an existing investigation: ${messageFrom(value)}`;
@@ -403,6 +427,7 @@
                 body: JSON.stringify({
                     source_channel_id: sourceChannelId,
                     target_channel_name: name,
+                    move_library_folder: libraryChoice === "move",
                 }),
             });
             investigation = normalizeRecoveredChannelInvestigation(data);
@@ -476,6 +501,20 @@
             error = `${ATTACH_ERROR_PREFIX} attached: ${messageFrom(value)}`;
         } finally {
             actionBusy = false;
+        }
+    }
+
+    $: libraryConflict = Boolean(libraryPresence && libraryPresence.videos > 0);
+    $: libraryFolderName = libraryPresence?.folders?.[0]?.name || "";
+
+    function chooseLibrary(choice: "move" | "pair") {
+        libraryChoice = choice;
+        if (choice === "pair") {
+            pairingOpen = true;
+            if (libraryFolderName && !existingTargetComponent.trim()) {
+                existingTargetComponent = libraryFolderName;
+            }
+            if (!attachPlan && !actionBusy) void buildExistingTargetPlan(existingTargetComponent);
         }
     }
 
@@ -1879,9 +1918,44 @@
 
                     <div class="target-preview">
                         <span>Target folder preview</span>
-                        <code>{requestedTargetComponent()}</code>
+                        <code>{requestedComponent}</code>
                         <small>No folder or link is created until the final organization step.</small>
                     </div>
+
+                    {#if libraryConflict && libraryPresence}
+                        <fieldset class="library-conflict">
+                            <legend>
+                                <i class="bi bi-exclamation-triangle" aria-hidden="true"></i>
+                                This channel is already in your library
+                            </legend>
+                            <p>
+                                TubeArchivist still knows {libraryPresence.videos}
+                                {libraryPresence.videos === 1 ? "video" : "videos"} of this channel{#if libraryFolderName}, organized under <code>{libraryFolderName}</code>{/if}.
+                                A channel has one folder, so choose what happens to them.
+                            </p>
+                            <label>
+                                <input type="radio" name="library-choice" value="move" checked={libraryChoice === "move"} on:change={() => chooseLibrary("move")} disabled={actionBusy} />
+                                <span>
+                                    <strong>Move everything under <code>{requestedComponent}</code></strong>
+                                    <small>
+                                        On the next scan those {libraryPresence.videos} videos, streams included, are
+                                        re-linked under the new folder and the old folder is emptied. Your media
+                                        server will see them move. Downloads are not touched.
+                                    </small>
+                                </span>
+                            </label>
+                            <label>
+                                <input type="radio" name="library-choice" value="pair" checked={libraryChoice === "pair"} on:change={() => chooseLibrary("pair")} disabled={actionBusy} />
+                                <span>
+                                    <strong>Keep the existing folder{libraryFolderName ? ` "${libraryFolderName}"` : ""}</strong>
+                                    <small>
+                                        Nothing moves. The recovered videos are added to that folder. This uses
+                                        "Pair with a channel folder that already exists" below.
+                                    </small>
+                                </span>
+                            </label>
+                        </fieldset>
+                    {/if}
                 </div>
 
                 <details class="legacy-attach" open={pairingOpen || pairingPending} on:toggle={handlePairingToggle}>
@@ -1954,7 +2028,14 @@
                 </details>
 
                 <footer class="step-actions">
-                    <button class="primary-action" type="button" on:click={createCase} disabled={!targetChannelName.trim() || actionBusy}>
+                    {#if libraryConflict && libraryChoice !== "move"}
+                        <span class="library-conflict__hint">
+                            {libraryChoice === "pair"
+                                ? "Finish pairing in the section above to continue."
+                                : "Choose what happens to the videos already in the library."}
+                        </span>
+                    {/if}
+                    <button class="primary-action" type="button" on:click={createCase} disabled={!targetChannelName.trim() || actionBusy || (libraryConflict && libraryChoice !== "move")}>
                         <i class="bi bi-arrow-right-circle" aria-hidden="true"></i>
                         {actionBusy ? "Creating…" : "Continue to inspection"}
                     </button>
@@ -2843,6 +2924,16 @@
     .source-identity small,
     .target-preview small { color: var(--muted, var(--text-muted)); font-size: 10px; }
 
+    .library-conflict { display: grid; gap: 8px; margin: 4px 0 0; padding: 10px; border: 1px solid var(--warning, #c8b77d); background: var(--frame, var(--page-deep)); }
+    .library-conflict legend { display: inline-flex; align-items: center; gap: 6px; padding: 0 6px; color: var(--warning, #c8b77d); font-size: 11px; font-weight: 700; }
+    .library-conflict p { margin: 0; color: var(--text-secondary, var(--text-soft)); font-size: 11px; line-height: 1.5; }
+    .library-conflict label { display: flex; align-items: flex-start; gap: 8px; cursor: pointer; }
+    .library-conflict input { width: 16px; height: 16px; flex: 0 0 auto; margin-top: 2px; accent-color: var(--accent); }
+    .library-conflict label > span { display: grid; gap: 2px; min-width: 0; }
+    .library-conflict strong { color: var(--text); font-size: 12px; overflow-wrap: anywhere; }
+    .library-conflict small { color: var(--muted, var(--text-muted)); font-size: 11px; line-height: 1.45; }
+    .library-conflict code { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; overflow-wrap: anywhere; }
+    .library-conflict__hint { color: var(--warning, #c8b77d); font-size: 11px; }
     .legacy-attach { width: min(680px, calc(100% - 20px)); margin: 0 auto 10px; padding: 12px; background: var(--surface, #434b3c); border: 1px solid var(--rule-dim, var(--line-soft)); }
     .legacy-attach > summary { cursor: pointer; font-size: 12px; font-weight: 700; }
     .legacy-attach-body { display: grid; gap: 8px; margin-top: 8px; }

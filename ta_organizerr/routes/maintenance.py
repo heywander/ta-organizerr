@@ -5,9 +5,10 @@ import os
 import threading
 from pathlib import Path
 
-from flask import Blueprint, jsonify
+from flask import Blueprint, jsonify, request, session
 
 from ..auth import requires_auth
+from .. import leftover_folders
 from ..config import DATA_DIR, HIDDEN_DIR, IMPORT_DIR, SOURCE_DIR, TARGET_DIR
 from ..logging_util import log
 from ..library_lock import LIBRARY_MUTATION_LOCK
@@ -23,6 +24,27 @@ def api_check_orphans():
     with LIBRARY_MUTATION_LOCK:
         orphans = check_orphaned_links()
     return jsonify({"count": len(orphans), "orphans": orphans})
+
+
+@bp.route("/maintenance/leftover-folders", methods=["GET"])
+@requires_auth
+def api_leftover_folders():
+    return jsonify({"folders": leftover_folders.find_leftover_folders()})
+
+
+@bp.route("/maintenance/leftover-folders/remove", methods=["POST"])
+@requires_auth
+def api_leftover_folder_remove():
+    data = request.get_json(silent=True)
+    if not isinstance(data, dict) or set(data) != {"root", "name"}:
+        return jsonify({"error": "root and name are required"}), 400
+    try:
+        result = leftover_folders.remove_leftover_folder(
+            data["root"], data["name"], session.get("username")
+        )
+    except leftover_folders.LeftoverFolderError as exc:
+        return jsonify({"error": str(exc)}), exc.status
+    return jsonify(result)
 
 
 @bp.route("/maintenance/fix-symlinks", methods=["POST"])

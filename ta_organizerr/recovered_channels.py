@@ -1619,13 +1619,73 @@ def apply_attach_plan(
     }
 
 
+def library_presence(source_channel_id: str) -> dict[str, Any]:
+    """What the organized library already holds for this channel ID.
+
+    A channel can have files TubeArchivist no longer knows while it still
+    knows others. Those others already have a folder in the library, and a
+    channel has exactly one registered folder, so starting a recovered
+    investigation decides what happens to it.
+    """
+    channel_id = _validated_channel_id(source_channel_id)
+    with get_db() as conn:
+        rows = conn.execute(
+            "SELECT symlink FROM videos WHERE channel_id = ? AND symlink IS NOT NULL "
+            "AND (status IS NULL OR status != 'recovered')",
+            (channel_id,),
+        ).fetchall()
+        identity = conn.execute(
+            "SELECT display_name, provenance, storage_component FROM channel_identities "
+            "WHERE channel_id = ?",
+            (channel_id,),
+        ).fetchone()
+    counts: dict[tuple[str, str], int] = {}
+    for row in rows:
+        path = Path(str(row["symlink"]))
+        for label, root in (("target", TARGET_DIR), ("hidden", HIDDEN_DIR)):
+            try:
+                relative = path.relative_to(root)
+            except ValueError:
+                continue
+            if relative.parts:
+                key = (label, relative.parts[0])
+                counts[key] = counts.get(key, 0) + 1
+            break
+    folders = [
+        {"root": label, "name": name, "videos": total}
+        for (label, name), total in sorted(counts.items(), key=lambda item: (-item[1], item[0]))
+    ]
+    return {
+        "source_channel_id": channel_id,
+        "videos": len(rows),
+        "folders": folders,
+        "registered_folder": identity["storage_component"] if identity is not None else None,
+        "display_name": identity["display_name"] if identity is not None else None,
+        "already_recovered": bool(identity is not None and identity["provenance"] == "recovered"),
+    }
+
+
 def create_case(
     source_channel_id: str,
     target_channel_name: str,
     actor: str | None = None,
+    *,
+    move_library_folder: bool = False,
 ) -> dict[str, Any]:
     channel_id = _validated_channel_id(source_channel_id)
     name, component = _validated_target_name(target_channel_name)
+    presence = library_presence(channel_id)
+    if presence["videos"] > 0 and not move_library_folder:
+        # Creating the case re-registers the channel under its [Recovered]
+        # folder, and the next scan then moves every video TubeArchivist
+        # still knows there. That must be asked for, never a side effect.
+        current = presence["folders"][0]["name"] if presence["folders"] else "its current folder"
+        raise RecoveredChannelError(
+            f"This channel already has {presence['videos']} videos in the library under "
+            f"\"{current}\". Choose whether to move them under the new [Recovered] folder "
+            "or to pair the investigation with the existing folder.",
+            409,
+        )
     discovered = _discover_channel(channel_id)
     # Only the short revalidation/claim is serialized with in-app media
     # writers. The recursive network-directory walk above does not freeze

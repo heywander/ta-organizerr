@@ -497,6 +497,19 @@ Addresses from earlier versions (`/reconciliation`, `/availability`,
   capture history. Each video review also links to that video's archived watch
   page. When captures exist they may help identify lost names or titles; copy a
   channel name into the form to use it. These are optional browser lookups.
+- A channel can have files TubeArchivist no longer knows while it still knows
+  others, which already have a library folder. A channel has exactly one
+  registered folder, so starting an investigation for such a channel asks
+  first: move everything under the new `[Recovered]` folder (the next scan
+  re-links the known videos and streams there and retires the old links), or
+  keep the existing folder by pairing with it. The server refuses to create
+  the investigation until one is chosen; nothing is re-registered silently.
+- **Maintenance → Tasks → Find leftover folders** lists top-level library
+  folders whose whole tree holds no symlink and no media file and that no
+  channel is registered to: what a scan leaves behind when a channel's links
+  moved but a media server's poster or metadata file stayed. Removing one
+  re-checks the folder under the library lock and deletes only those stray
+  files.
 - **Names from Wayback.** A channel investigation can look up lost names in
   the Internet Archive. **Look up names** runs in the background: it asks
   Wayback which copies of the channel's page exist, under its channel-ID
@@ -669,7 +682,9 @@ longer plays. Checking only reads; it never changes a source file.
   are visible, or more than `SOURCE_HEALTH_OUTAGE_PERCENT` of the files
   checked in one sweep fail, TubeSorter reports one **source storage problem**
   and marks nothing. This keeps a missing disk from flagging the whole library.
-- Recovered-channel folders are not included. They have their own inspection.
+- Files that belong to a recovered-channel investigation are not included;
+  they have their own inspection. Videos TubeArchivist still manages in the
+  same channel folder are checked like any other.
 
 **Checking one channel**
 

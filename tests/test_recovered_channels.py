@@ -262,6 +262,69 @@ class RecoveredChannelInventoryTests(RecoveredChannelTestCase):
         self.assertTrue(all(channel["tracked_videos"] == 0 for channel in channels))
         self.assertEqual(list(self.target_dir.iterdir()), [])
 
+    def _library_video(self, video_id: str, folder: str = "Mixed Channel", stream: bool = False) -> Path:
+        """A video TubeArchivist still knows, already linked in the library."""
+        source = self.make_media(video_id)
+        parent = self.target_dir / folder / ("#streams" if stream else "") / f"2025-01-01 - {video_id}"
+        parent.mkdir(parents=True)
+        link = parent / "video.mp4"
+        link.symlink_to(source)
+        with db.get_db() as conn:
+            conn.execute(
+                "INSERT INTO videos (video_id, channel, channel_id, symlink, status) "
+                "VALUES (?, ?, ?, ?, 'linked')",
+                (video_id, folder, SOURCE_CHANNEL_ID, str(link)),
+            )
+            conn.commit()
+        return link
+
+    def test_a_channel_already_in_the_library_is_not_moved_without_being_asked(self) -> None:
+        self._library_video("AAAAAAAAAAA")
+        self._library_video("BBBBBBBBBBB", stream=True)
+        self.make_media()  # one file TubeArchivist no longer knows
+
+        presence = recovered_channels.library_presence(SOURCE_CHANNEL_ID)
+        self.assertEqual(presence["videos"], 2)
+        self.assertEqual(
+            presence["folders"], [{"root": "target", "name": "Mixed Channel", "videos": 2}]
+        )
+
+        with self.assertRaises(recovered_channels.RecoveredChannelError) as raised:
+            self.create_case("Mixed Channel")
+        self.assertEqual(raised.exception.status, 409)
+        self.assertIn("already has 2 videos", str(raised.exception))
+        self.assertIn("Mixed Channel", str(raised.exception))
+        with db.get_db() as conn:
+            self.assertEqual(
+                conn.execute("SELECT COUNT(*) FROM recovered_channel_cases").fetchone()[0], 0
+            )
+            # Nothing was registered either: a later scan keeps the folder.
+            identity = conn.execute(
+                "SELECT storage_component FROM channel_identities WHERE channel_id = ?",
+                (SOURCE_CHANNEL_ID,),
+            ).fetchone()
+        self.assertTrue(identity is None or identity["storage_component"] != "Mixed Channel [Recovered]")
+
+        case = recovered_channels.create_case(
+            SOURCE_CHANNEL_ID, "Mixed Channel", actor="tester", move_library_folder=True,
+        )
+        self.assertEqual(case["target_component"], "Mixed Channel [Recovered]")
+        with db.get_db() as conn:
+            identity = conn.execute(
+                "SELECT provenance, storage_component FROM channel_identities WHERE channel_id = ?",
+                (SOURCE_CHANNEL_ID,),
+            ).fetchone()
+        self.assertEqual(
+            (identity["provenance"], identity["storage_component"]),
+            ("recovered", "Mixed Channel [Recovered]"),
+        )
+
+    def test_a_channel_with_nothing_in_the_library_needs_no_choice(self) -> None:
+        self.make_media()
+        self.assertEqual(recovered_channels.library_presence(SOURCE_CHANNEL_ID)["videos"], 0)
+        case = self.create_case("A lost channel")
+        self.assertEqual(case["target_component"], "A lost channel [Recovered]")
+
     def test_source_channel_picker_includes_saved_name_and_library_ownership(self) -> None:
         self.make_media()
         case = self.create_case("A lost channel")

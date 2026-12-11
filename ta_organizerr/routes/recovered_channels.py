@@ -51,6 +51,7 @@ def api_recovered_channel_create():
         data.get("source_channel_id"),
         data.get("target_channel_name"),
         actor=_actor(),
+        move_library_folder=data.get("move_library_folder") is True,
     )
     return jsonify({"case": case}), 201
 
@@ -59,6 +60,12 @@ def api_recovered_channel_create():
 @requires_auth
 def api_recovered_source_channels():
     return jsonify({"channels": recovered_channels.list_source_channels()})
+
+
+@bp.get("/source-channels/<channel_id>/library")
+@requires_auth
+def api_recovered_source_channel_library(channel_id: str):
+    return jsonify(recovered_channels.library_presence(channel_id))
 
 
 @bp.get("/jobs")

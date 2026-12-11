@@ -2,8 +2,19 @@
     import { notify } from "../lib/notify";
     import PageHeader from "./ui/PageHeader.svelte";
 
-    type TaskName = "symlinks" | "cleanup" | "orphans";
+    type TaskName = "symlinks" | "cleanup" | "orphans" | "leftovers";
     let runningTask: TaskName | null = null;
+
+    type Leftover = {
+        root: string;
+        name: string;
+        files: number;
+        size_bytes: number;
+        directories: number;
+        sample: string[];
+    };
+    let leftovers: Leftover[] | null = null;
+    let removing = "";
 
     const LOG_LINK = { href: "/maintenance/log", label: "Open the activity log" };
 
@@ -88,6 +99,56 @@
             runningTask = null;
         }
     }
+
+    async function findLeftovers(announce = true) {
+        runningTask = "leftovers";
+        try {
+            const data = await readResponse(await fetch("/api/maintenance/leftover-folders"));
+            leftovers = Array.isArray(data.folders) ? data.folders : [];
+            if (announce && leftovers.length === 0) {
+                notify("No leftover folders found.", { tone: "success" });
+            }
+        } catch (error) {
+            notify("Could not look for leftover folders: " + messageFrom(error), { tone: "error" });
+        } finally {
+            runningTask = null;
+        }
+    }
+
+    function sizeLabel(bytes: number): string {
+        if (bytes < 1024) return `${bytes} B`;
+        if (bytes < 1024 * 1024) return `${Math.round(bytes / 1024)} KB`;
+        return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+    }
+
+    async function removeLeftover(folder: Leftover) {
+        const more = folder.files > folder.sample.length ? `\n… and ${folder.files - folder.sample.length} more` : "";
+        if (
+            !confirm(
+                `Delete the leftover folder "${folder.name}"?\n\n` +
+                    `It holds no links and no media, only ${folder.files} other ` +
+                    `${folder.files === 1 ? "file" : "files"} (${sizeLabel(folder.size_bytes)}):\n` +
+                    folder.sample.join("\n") + more +
+                    "\n\nThis cannot be undone.",
+            )
+        )
+            return;
+        removing = `${folder.root}/${folder.name}`;
+        try {
+            const res = await fetch("/api/maintenance/leftover-folders/remove", {
+                method: "POST",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify({ root: folder.root, name: folder.name }),
+            });
+            await readResponse(res);
+            notify(`Removed "${folder.name}".`, { tone: "success" });
+            await findLeftovers(false);
+        } catch (error) {
+            notify("Could not remove the folder: " + messageFrom(error), { tone: "error" });
+        } finally {
+            removing = "";
+        }
+    }
 </script>
 
 <div class="maintenance-page">
@@ -143,8 +204,57 @@
                     {runningTask === "orphans" ? "Checking…" : "Check links"}
                 </button>
             </div>
+
+            <div class="task-row">
+                <span class="task-row__icon"><i class="bi bi-folder-x"></i></span>
+                <div class="task-row__copy">
+                    <strong>Find leftover folders</strong>
+                    <span>Old channel folders with no links or media left, only stray files such as posters.</span>
+                </div>
+                <button class="button" on:click={() => findLeftovers()} disabled={runningTask !== null}>
+                    <i class="bi bi-search"></i>
+                    {runningTask === "leftovers" ? "Looking…" : "Find"}
+                </button>
+            </div>
         </div>
     </section>
+
+    {#if leftovers && leftovers.length > 0}
+        <section class="panel" aria-labelledby="leftover-title">
+            <div class="panel-header">
+                <div>
+                    <h2 class="section-title" id="leftover-title">Leftover folders</h2>
+                    <p class="section-description">
+                        These hold no links and no media. They are usually what remains after a
+                        channel's videos moved to another folder.
+                    </p>
+                </div>
+            </div>
+            <div class="task-list">
+                {#each leftovers as folder (`${folder.root}/${folder.name}`)}
+                    <div class="task-row">
+                        <span class="task-row__icon"><i class="bi bi-folder"></i></span>
+                        <div class="task-row__copy">
+                            <strong>{folder.name}</strong>
+                            <span>
+                                In {folder.root} · {folder.files}
+                                {folder.files === 1 ? "file" : "files"} · {sizeLabel(folder.size_bytes)} ·
+                                {folder.sample.slice(0, 3).join(", ")}{folder.files > 3 ? ", …" : ""}
+                            </span>
+                        </div>
+                        <button
+                            class="button-danger"
+                            on:click={() => removeLeftover(folder)}
+                            disabled={removing !== "" || runningTask !== null}
+                        >
+                            <i class="bi bi-trash3"></i>
+                            {removing === `${folder.root}/${folder.name}` ? "Removing…" : "Remove"}
+                        </button>
+                    </div>
+                {/each}
+            </div>
+        </section>
+    {/if}
 </div>
 
 <style>
