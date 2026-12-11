@@ -619,6 +619,10 @@ def _inspect_fd(fd: int, suffix: str, *, timeout: float = 300,
         pass_fds=(fd,), timeout=timeout, cancel=cancel,
     )
     warnings = _bounded_lines(b"", decode.stderr)
+    # FFmpeg exits 0 after skipping over damaged frames, so its exit status
+    # alone says nothing about damage. A decode is clean only when it also
+    # reported no errors.
+    decode_clean = decode.returncode == 0 and not warnings
     seekable: bool | None = None
     if duration and duration > 1:
         seek = _run_capture(
@@ -635,9 +639,9 @@ def _inspect_fd(fd: int, suffix: str, *, timeout: float = 300,
         "format_long_name": format_data.get("format_long_name"),
         "duration_seconds": duration, "decoded_endpoint_seconds": _decoded_endpoint(decode.stdout),
         "seekable": seekable, "streams": streams,
-        "decode_clean": decode.returncode == 0, "decode_returncode": decode.returncode,
+        "decode_clean": decode_clean, "decode_returncode": decode.returncode,
         "warnings": warnings, "errors": warnings,
-        "health_tier": "clear" if decode.returncode == 0 and not warnings else "serious",
+        "health_tier": "clear" if decode_clean and not warnings else "serious",
     })
     return base
 
@@ -658,6 +662,20 @@ def _compare(before: dict[str, Any], after: dict[str, Any]) -> str:
     before_types = [item.get("type") for item in before.get("streams") or [] if not item.get("attached_pic")]
     after_types = [item.get("type") for item in after.get("streams") or [] if not item.get("attached_pic")]
     if any(kind not in after_types for kind in before_types):
+        return "worse"
+    # A candidate that plays for much less time than the original still
+    # decodes to has lost material, however cleanly the rest decodes. A
+    # sixteen-second clip is not a repair of a ten-minute video.
+    before_reach = before.get("decoded_endpoint_seconds")
+    after_reach = after.get("decoded_endpoint_seconds")
+    if not isinstance(after_reach, (int, float)):
+        after_reach = after.get("duration_seconds")
+    if (
+        isinstance(before_reach, (int, float))
+        and isinstance(after_reach, (int, float))
+        and before_reach > 0
+        and after_reach + max(2.0, before_reach * 0.02) < before_reach
+    ):
         return "worse"
     if not before.get("decode_clean") and after.get("decode_clean"):
         return "better"

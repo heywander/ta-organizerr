@@ -206,6 +206,26 @@ class ReferenceRepairTests(unittest.TestCase):
         self.assertEqual(reference_repair._compare(clean, no_streams), "worse")
         self.assertEqual(reference_repair._compare(clean, dict(clean)), "uncertain")
 
+    def test_a_much_shorter_candidate_is_worse_however_cleanly_it_decodes(self) -> None:
+        streams = [{"type": "video"}, {"type": "audio"}]
+        damaged = {"probeable": True, "streams": streams, "decode_clean": False,
+                   "duration_seconds": 620, "decoded_endpoint_seconds": 620,
+                   "warnings": ["Invalid NAL unit size"] * 40}
+        clip = {"probeable": True, "streams": streams, "decode_clean": True,
+                "duration_seconds": 16, "decoded_endpoint_seconds": 16, "warnings": []}
+        self.assertEqual(reference_repair._compare(damaged, clip), "worse")
+        # A file whose index was lost decodes to nothing; a candidate that
+        # plays at all is still an improvement.
+        unreadable = {"probeable": True, "streams": streams, "decode_clean": False,
+                      "duration_seconds": 620, "decoded_endpoint_seconds": 0,
+                      "warnings": ["moov atom not found"]}
+        full = {"probeable": True, "streams": streams, "decode_clean": True,
+                "duration_seconds": 618, "decoded_endpoint_seconds": 618, "warnings": []}
+        self.assertEqual(reference_repair._compare(unreadable, full), "better")
+        # Same length, fewer errors: better.
+        cleaner = {**damaged, "decode_clean": True, "warnings": []}
+        self.assertEqual(reference_repair._compare(damaged, cleaner), "better")
+
     def test_adopt_creates_verified_backup_and_preserves_target_symlink(self) -> None:
         repair_id, candidate, source_hash, candidate_hash = self._insert_completed_repair()
         link_dir = self.target / "Recovered Test [Recovered]"
