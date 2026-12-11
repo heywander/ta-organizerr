@@ -70,6 +70,40 @@ def _rewritten(path: str, old_root: Path, new_root: Path) -> str:
     return str(Path(os.path.abspath(new_root)) / relative)
 
 
+# What differs between the folder designations. Everything else (evidence
+# rule, dry run, typed confirmation, journalled rename) is shared.
+_SPECS: dict[str, dict[str, str]] = {
+    "terminated": {
+        "verb": "TERMINATE",
+        "event": "channel_designated_terminated",
+        "evidence": "termination",
+        "evidence_code": "termination_evidence_incomplete",
+    },
+    "deleted": {
+        "verb": "MARK DELETED",
+        "event": "channel_designated_deleted",
+        "evidence": "deletion",
+        "evidence_code": "deletion_evidence_incomplete",
+    },
+}
+
+
+def _spec(designation: object) -> dict[str, str]:
+    if not isinstance(designation, str) or designation not in _SPECS:
+        raise availability.AvailabilityError("Unknown channel designation")
+    return _SPECS[designation]
+
+
+def confirmation_phrase(
+    channel_id: str, designation: str, *, override_minimum_separation: bool = False
+) -> str:
+    """What the administrator must type to apply a reviewed plan."""
+    verb = _spec(designation)["verb"]
+    if override_minimum_separation:
+        return f"BYPASS 24H AND {verb} {channel_id}"
+    return f"{verb} {channel_id}"
+
+
 def _require_identity(conn: sqlite3.Connection, channel_id: str) -> sqlite3.Row:
     row = conn.execute(
         "SELECT * FROM channel_identities WHERE channel_id = ?", (channel_id,)
@@ -95,7 +129,9 @@ def _component(row: sqlite3.Row, conn: sqlite3.Connection) -> str:
     )
 
 
-def _eligibility(conn: sqlite3.Connection, channel_id: str) -> dict[str, Any]:
+def _eligibility(
+    conn: sqlite3.Connection, channel_id: str, designation: str = "terminated"
+) -> dict[str, Any]:
     identity = _require_identity(conn, channel_id)
     observations = conn.execute(
         """
@@ -107,11 +143,12 @@ def _eligibility(conn: sqlite3.Connection, channel_id: str) -> dict[str, Any]:
         """,
         (channel_id,),
     ).fetchall()
-    return availability._termination_eligibility_from_rows(
+    return availability._gone_eligibility_from_rows(
         identity["current_state"],
         identity["current_reason_code"],
         observations,
         requested_channel_id=channel_id,
+        designation=designation,
     )
 
 
@@ -119,10 +156,14 @@ def _minimum_separation_override_allowed(
     row: sqlite3.Row,
     eligibility: dict[str, Any],
 ) -> bool:
-    """Allow bypassing only time separation after repeated exact evidence."""
+    """Allow bypassing only time separation after repeated exact evidence.
+
+    Only an enforcement notice can bypass the wait; a deleted channel never can.
+    """
     basis = eligibility.get("minimum_separation_override_basis")
     return bool(
-        row["designation"] == "none"
+        eligibility.get("designation", "terminated") == "terminated"
+        and row["designation"] == "none"
         and row["current_state"] == "terminated_explicit"
         and row["current_reason_code"]
         in {"channel_terminated", "channel_suspended"}
@@ -328,12 +369,14 @@ def _base_blockers(
     jobs: list[dict[str, str]],
     *,
     override_minimum_separation: bool,
+    designation: str = "terminated",
 ) -> list[dict[str, Any]]:
+    spec = _spec(designation)
     blockers: list[dict[str, Any]] = []
-    if row["designation"] == "terminated":
+    if row["designation"] == designation:
         blockers.append({
             "code": "already_designated",
-            "message": "This channel is already confirmed and designated as terminated",
+            "message": f"This channel is already confirmed and designated as {designation}",
         })
     elif row["designation"] != "none":
         blockers.append({
@@ -352,8 +395,11 @@ def _base_blockers(
         })
     elif not override_minimum_separation and not eligibility["eligible"]:
         blockers.append({
-            "code": "termination_evidence_incomplete",
-            "message": "Two matching explicit termination observations at least 24 hours apart are required",
+            "code": spec["evidence_code"],
+            "message": (
+                f"Two matching explicit {spec['evidence']} observations "
+                "at least 24 hours apart are required"
+            ),
         })
     if jobs:
         blockers.append({
@@ -391,8 +437,7 @@ def _build_plan_details(
     actor: str | None = None,
 ) -> dict[str, Any]:
     channel_id = availability.validate_channel_id(channel_id)
-    if designation != "terminated":
-        raise availability.AvailabilityError("Only terminated designation is supported")
+    spec = _spec(designation)
     if not isinstance(override_minimum_separation, bool):
         raise availability.AvailabilityError(
             "override_minimum_separation must be true or false"
@@ -405,7 +450,7 @@ def _build_plan_details(
     with get_db() as conn:
         row = _require_identity(conn, channel_id)
         source_component = _component(row, conn)
-        eligibility = _eligibility(conn, channel_id)
+        eligibility = _eligibility(conn, channel_id, designation)
         jobs = _active_jobs(conn, channel_id)
         owned_paths = _owned_paths(conn, channel_id)
         source_locations = _folder_locations(source_component)
@@ -418,7 +463,17 @@ def _build_plan_details(
             eligibility,
             jobs,
             override_minimum_separation=override_minimum_separation,
+            designation=designation,
         )
+        other_marker = channel_designation.other_designation_marker(
+            source_component, designation
+        )
+        if other_marker:
+            # "Name [Terminated] [Deleted]" would say two different things.
+            blockers.append({
+                "code": "marker_conflict",
+                "message": f"The channel folder already carries the {other_marker} marker",
+            })
         blockers.extend(_journal_blockers())
         actual_storage_component = row["storage_component"]
 
@@ -444,7 +499,7 @@ def _build_plan_details(
             if opposite_destinations:
                 blockers.append({
                     "code": "destination_in_other_root",
-                    "message": "The terminated destination exists in the other visibility root",
+                    "message": f"The {designation} destination exists in the other visibility root",
                 })
             destination_owner = (
                 _destination_owner(conn, root, destination_component)
@@ -569,10 +624,9 @@ def _build_plan_details(
         }
     public.update({
         "termination_eligibility": eligibility,
-        "confirmation": (
-            f"BYPASS 24H AND TERMINATE {channel_id}"
-            if override_minimum_separation
-            else f"TERMINATE {channel_id}"
+        "confirmation": confirmation_phrase(
+            channel_id, designation,
+            override_minimum_separation=override_minimum_separation,
         ),
         "minimum_separation_overridden": override_minimum_separation,
         "metadata_only": mode in {"metadata_only", "metadata_only_existing"},
@@ -616,7 +670,8 @@ def _validate_precondition_conn(
         raise availability.AvailabilityError(
             "Channel designation state changed; review a new plan", 409
         )
-    current_eligibility = _eligibility(conn, payload["channel_id"])
+    designation = payload.get("designation", "terminated")
+    current_eligibility = _eligibility(conn, payload["channel_id"], designation)
     if payload["override_minimum_separation"]:
         if not _minimum_separation_override_allowed(row, current_eligibility):
             raise availability.AvailabilityError(
@@ -630,7 +685,7 @@ def _validate_precondition_conn(
             )
     elif not current_eligibility["eligible"]:
         raise availability.AvailabilityError(
-            "Termination evidence is no longer eligible", 409
+            f"{_spec(designation)['evidence'].capitalize()} evidence is no longer eligible", 409
         )
     if _active_jobs(conn, payload["channel_id"]):
         raise availability.AvailabilityError(
@@ -782,6 +837,8 @@ def _commit_designation(
 ) -> None:
     payload = details["payload"]
     channel_id = payload["channel_id"]
+    designation = payload.get("designation", "terminated")
+    event = _spec(designation)["event"]
     try:
         _validate_metadata_only_filesystem(details)
         with get_db() as conn:
@@ -818,11 +875,12 @@ def _commit_designation(
                     """
                     INSERT INTO recovered_channel_events
                         (case_id, actor, event, details_json)
-                    VALUES (?, ?, 'channel_designated_terminated', ?)
+                    VALUES (?, ?, ?, ?)
                     """,
                     (
                         case["case_id"],
                         actor,
+                        event,
                         _canonical_json({
                             "old_component": payload["source_component"],
                             "new_component": payload["destination_component"],
@@ -838,7 +896,7 @@ def _commit_designation(
             cursor = conn.execute(
                 """
                 UPDATE channel_identities
-                SET storage_component = ?, designation = 'terminated',
+                SET storage_component = ?, designation = ?,
                     designation_confirmed_at = CURRENT_TIMESTAMP,
                     designation_confirmed_by = ?, revision = revision + 1,
                     updated_at = CURRENT_TIMESTAMP
@@ -847,6 +905,7 @@ def _commit_designation(
                 """,
                 (
                     payload["destination_component"],
+                    designation,
                     actor,
                     channel_id,
                     payload["revision"],
@@ -864,11 +923,12 @@ def _commit_designation(
                 """
                 INSERT INTO availability_designation_events
                     (channel_id, actor, event, details_json)
-                VALUES (?, ?, 'channel_designated_terminated', ?)
+                VALUES (?, ?, ?, ?)
                 """,
                 (
                     channel_id,
                     actor,
+                    event,
                     _canonical_json({
                         "source_component": payload["source_component"],
                         "destination_component": payload["destination_component"],
@@ -886,7 +946,7 @@ def _commit_designation(
             conn.commit()
     except sqlite3.IntegrityError as exc:
         raise availability.AvailabilityError(
-            "The terminated channel component conflicts with another owner", 409
+            f"The {designation} channel component conflicts with another owner", 409
         ) from exc
 
 
@@ -913,7 +973,8 @@ def _database_state_for(
     case_component = case["target_component"] if case is not None else None
     if (
         row["storage_component"] == new_component
-        and row["designation"] == "terminated"
+        # Journals written before a second designation existed name none.
+        and row["designation"] == journal.get("designation", "terminated")
         and not old_paths
         and case_component in {None, new_component}
     ):
@@ -935,16 +996,17 @@ def apply_designation(
     *,
     actor: str,
     override_minimum_separation: bool = False,
+    designation: str = "terminated",
 ) -> dict[str, Any]:
     channel_id = availability.validate_channel_id(channel_id)
+    _spec(designation)
     if not isinstance(override_minimum_separation, bool):
         raise availability.AvailabilityError(
             "override_minimum_separation must be true or false"
         )
-    expected_confirmation = (
-        f"BYPASS 24H AND TERMINATE {channel_id}"
-        if override_minimum_separation
-        else f"TERMINATE {channel_id}"
+    expected_confirmation = confirmation_phrase(
+        channel_id, designation,
+        override_minimum_separation=override_minimum_separation,
     )
     if confirmation != expected_confirmation:
         raise availability.AvailabilityError(
@@ -952,6 +1014,7 @@ def apply_designation(
         )
     details = _build_plan_details(
         channel_id,
+        designation,
         override_minimum_separation=override_minimum_separation,
         actor=actor,
     )
@@ -973,6 +1036,7 @@ def apply_designation(
             ):
                 locked_details = _build_plan_details(
                     channel_id,
+                    designation,
                     override_minimum_separation=override_minimum_separation,
                     actor=actor,
                 )
@@ -994,7 +1058,7 @@ def apply_designation(
         except channel_designation.ChannelDesignationError as exc:
             raise availability.AvailabilityError(str(exc), exc.status) from exc
         log(
-            f"🏷️ [AVAILABILITY] Confirmed future terminated component for {channel_id}: "
+            f"🏷️ [AVAILABILITY] Confirmed future {designation} component for {channel_id}: "
             f"{payload['destination_component']}"
             + (
                 f" (administrator {actor} bypassed the 24-hour separation)"
@@ -1005,7 +1069,7 @@ def apply_designation(
         return {
             "success": True,
             "channel_id": channel_id,
-            "designation": "terminated",
+            "designation": designation,
             "mode": payload["mode"],
             "old_path": details["public"].get("source_path"),
             "new_path": details["public"].get("destination_path"),
@@ -1044,7 +1108,7 @@ def apply_designation(
             root=root,
             revision=payload["revision"],
             update_paths=update,
-            designation="terminated",
+            designation=designation,
             destination_component=payload["destination_component"],
             destination_channel_id=engine_plan["destination_channel_id"],
             managed_roots=(TARGET_DIR, HIDDEN_DIR),
@@ -1055,7 +1119,7 @@ def apply_designation(
     except channel_designation.ChannelDesignationError as exc:
         raise availability.AvailabilityError(str(exc), exc.status) from exc
     log(
-        f"🏷️ [AVAILABILITY] Confirmed terminated channel {channel_id}: "
+        f"🏷️ [AVAILABILITY] Confirmed {designation} channel {channel_id}: "
         f"{result['old_path']} -> {result['new_path']}"
         + (
             " (filesystem compatibility rename)"

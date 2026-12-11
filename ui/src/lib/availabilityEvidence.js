@@ -62,7 +62,7 @@ export function normalizeAvailabilityEvidence(raw, index = 0) {
             raw?.explicit,
             raw?.is_explicit,
             raw?.explicit_termination,
-        ) || normalizedState === "terminated_explicit",
+        ) || normalizedState === "terminated_explicit" || normalizedState === "deleted_explicit",
         toolVersion: textValue(raw?.tool_version),
         structured,
     };

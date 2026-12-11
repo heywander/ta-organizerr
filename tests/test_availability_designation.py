@@ -141,6 +141,162 @@ class AvailabilityDesignationTests(unittest.TestCase):
                 )
             conn.commit()
 
+    def _deleted_identity(
+        self,
+        *,
+        component: str = "Gone Channel",
+        provenance: str = "normal",
+        second_at: str = "2026-07-16T01:00:00+00:00",
+    ) -> None:
+        """A channel YouTube twice answered "does not exist" for, a day apart."""
+        with db.get_db() as conn:
+            conn.execute(
+                """
+                INSERT INTO channel_identities
+                    (channel_id, display_name, provenance, storage_component,
+                     current_state, current_reason_code, revision)
+                VALUES (?, 'Gone Channel', ?, ?, 'deleted_explicit',
+                        'channel_does_not_exist', 2)
+                """,
+                (CHANNEL_ID, provenance, component),
+            )
+            for job_id, observed_at in (
+                ("first", "2026-07-15T00:00:00+00:00"),
+                ("second", second_at),
+            ):
+                conn.execute(
+                    """
+                    INSERT INTO availability_observations
+                        (job_id, subject_type, subject_id, channel_id,
+                         normalized_state, reason_code, provider, observed_at)
+                    VALUES (?, 'channel', ?, ?, 'deleted_explicit',
+                            'channel_does_not_exist', 'test', ?)
+                    """,
+                    (job_id, CHANNEL_ID, CHANNEL_ID, observed_at),
+                )
+            conn.commit()
+
+    def test_a_deleted_channel_gets_its_own_label_through_the_same_guarded_rename(self) -> None:
+        component = "Gone Channel"
+        self._deleted_identity(component=component)
+        source = self.target / component
+        source.mkdir()
+        link = source / f"{VIDEO_ID}.mp4"
+        raw_target = f"/archive/{VIDEO_ID}.mp4"
+        link.symlink_to(raw_target)
+        with db.get_db() as conn:
+            conn.execute(
+                "INSERT INTO videos (video_id, channel, channel_id, symlink, status) "
+                "VALUES (?, ?, ?, ?, 'linked')",
+                (VIDEO_ID, component, CHANNEL_ID, str(link)),
+            )
+            conn.commit()
+
+        plan = availability_designation.build_designation_plan(CHANNEL_ID, "deleted")
+        self.assertEqual(plan["mode"], "rename")
+        self.assertTrue(plan["safe_to_apply"], plan["blockers"])
+        self.assertEqual(plan["confirmation"], f"MARK DELETED {CHANNEL_ID}")
+        self.assertEqual(plan["termination_eligibility"]["designation"], "deleted")
+
+        # The termination phrase does not apply a deleted plan.
+        with self.assertRaisesRegex(availability.AvailabilityError, "MARK DELETED"):
+            availability_designation.apply_designation(
+                CHANNEL_ID, plan["plan_token"], f"TERMINATE {CHANNEL_ID}",
+                actor="tester", designation="deleted",
+            )
+        # Nor does a deleted plan's token apply as a termination.
+        with self.assertRaises(availability.AvailabilityError):
+            availability_designation.apply_designation(
+                CHANNEL_ID, plan["plan_token"], f"TERMINATE {CHANNEL_ID}", actor="tester",
+            )
+        self.assertTrue(source.exists())
+
+        result = availability_designation.apply_designation(
+            CHANNEL_ID, plan["plan_token"], f"MARK DELETED {CHANNEL_ID}",
+            actor="tester", designation="deleted",
+        )
+        destination = self.target / "Gone Channel [Deleted]"
+        self.assertTrue(result["success"])
+        self.assertEqual(result["designation"], "deleted")
+        self.assertFalse(source.exists())
+        self.assertEqual(os.readlink(destination / link.name), raw_target)
+        with db.get_db() as conn:
+            identity = conn.execute(
+                "SELECT designation, storage_component, designation_confirmed_by "
+                "FROM channel_identities WHERE channel_id = ?",
+                (CHANNEL_ID,),
+            ).fetchone()
+            event = conn.execute(
+                "SELECT event FROM availability_designation_events WHERE channel_id = ?",
+                (CHANNEL_ID,),
+            ).fetchone()
+            video = conn.execute(
+                "SELECT symlink FROM videos WHERE video_id = ?", (VIDEO_ID,)
+            ).fetchone()
+        self.assertEqual(
+            (identity["designation"], identity["storage_component"]),
+            ("deleted", "Gone Channel [Deleted]"),
+        )
+        self.assertEqual(identity["designation_confirmed_by"], "tester")
+        self.assertEqual(event["event"], "channel_designated_deleted")
+        self.assertEqual(video["symlink"], str(destination / link.name))
+        # A scan keeps the labelled folder for this channel.
+        self.assertEqual(
+            channel_designation.resolve_channel_component(
+                "Gone Channel", provenance="normal", designation="deleted",
+                persisted_component="Gone Channel [Deleted]",
+            ),
+            "Gone Channel [Deleted]",
+        )
+        # It cannot be designated a second time, as either kind.
+        for designation, code in (("deleted", "already_designated"), ("terminated", "designation_conflict")):
+            again = availability_designation.build_designation_plan(CHANNEL_ID, designation)
+            self.assertIn(code, {item["code"] for item in again["blockers"]})
+
+    def test_each_label_needs_its_own_kind_of_evidence(self) -> None:
+        self._deleted_identity()
+        as_terminated = availability_designation.build_designation_plan(CHANNEL_ID, "terminated")
+        self.assertFalse(as_terminated["safe_to_apply"])
+        self.assertIn(
+            "termination_evidence_incomplete",
+            {item["code"] for item in as_terminated["blockers"]},
+        )
+        self.assertTrue(
+            availability_designation.build_designation_plan(CHANNEL_ID, "deleted")["safe_to_apply"]
+        )
+        with self.assertRaisesRegex(availability.AvailabilityError, "Unknown channel designation"):
+            availability_designation.build_designation_plan(CHANNEL_ID, "vanished")
+
+    def test_terminated_evidence_does_not_allow_the_deleted_label(self) -> None:
+        self._identity(component="Channel", provenance="normal")
+        plan = availability_designation.build_designation_plan(CHANNEL_ID, "deleted")
+        self.assertFalse(plan["safe_to_apply"])
+        self.assertIn(
+            "deletion_evidence_incomplete", {item["code"] for item in plan["blockers"]}
+        )
+
+    def test_a_deleted_channel_always_waits_the_full_day(self) -> None:
+        # Two answers four minutes apart: not enough, and no bypass exists.
+        self._deleted_identity(second_at="2026-07-15T00:04:00+00:00")
+        normal = availability_designation.build_designation_plan(CHANNEL_ID, "deleted")
+        override = availability_designation.build_designation_plan(
+            CHANNEL_ID, "deleted", override_minimum_separation=True, actor="tester",
+        )
+        self.assertIn(
+            "deletion_evidence_incomplete", {item["code"] for item in normal["blockers"]}
+        )
+        self.assertFalse(override["safe_to_apply"])
+        self.assertIn(
+            "minimum_separation_override_unavailable",
+            {item["code"] for item in override["blockers"]},
+        )
+
+    def test_a_folder_that_already_carries_the_other_marker_is_not_given_a_second_one(self) -> None:
+        self._deleted_identity(component="Gone Channel [Terminated]")
+        plan = availability_designation.build_designation_plan(CHANNEL_ID, "deleted")
+        self.assertFalse(plan["safe_to_apply"])
+        self.assertIn("marker_conflict", {item["code"] for item in plan["blockers"]})
+
     def test_unpublished_recovered_case_gets_metadata_only_future_component(self) -> None:
         component = "The Oversphere [Recovered]"
         self._identity(component=component)

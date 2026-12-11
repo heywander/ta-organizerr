@@ -84,6 +84,207 @@ class AvailabilityTests(unittest.TestCase):
                     "channel_suspended" if "suspended" in message else "channel_terminated",
                 )
 
+    # -- "This channel does not exist." -----------------------------------
+
+    def test_the_exact_does_not_exist_message_is_explicit_deletion(self) -> None:
+        for message in (
+            "This channel does not exist.",
+            "This channel does not exist",
+            "this channel doesn't exist.",
+        ):
+            with self.subTest(message=message):
+                result = availability._classify_failure(
+                    "channel", self._channel_error(message), requested_subject_id=CHANNEL_ID,
+                )
+                self.assertEqual(result["state"], "deleted_explicit")
+                self.assertEqual(result["reason_code"], "channel_does_not_exist")
+
+    def test_only_the_exact_message_for_the_exact_channel_counts_as_deleted(self) -> None:
+        other = "UC" + "z" * 22
+        cases = (
+            self._channel_error("This channel does not exist.", other),
+            "ERROR: This channel does not exist.",
+            f"ERROR: [youtube] {CHANNEL_ID}: YouTube said: This channel does not exist.",
+            self._channel_error("This channel does not exist in your country."),
+            self._channel_error("This channel is not available."),
+            self._channel_error("It may be that this channel does not exist."),
+        )
+        for reason in cases:
+            with self.subTest(reason=reason):
+                result = availability._classify_failure(
+                    "channel", reason, requested_subject_id=CHANNEL_ID
+                )
+                self.assertNotEqual(result["state"], "deleted_explicit")
+        # A deleted channel is never read as a termination, or the reverse.
+        terminated = availability._classify_failure(
+            "channel",
+            self._channel_error(
+                "This channel was removed because it violated our Community Guidelines."
+            ),
+            requested_subject_id=CHANNEL_ID,
+        )
+        self.assertEqual(terminated["state"], "terminated_explicit")
+
+    def _rows(self, *items: tuple[str, str, str]) -> list[dict]:
+        return [
+            {
+                "observation_id": index,
+                "normalized_state": state,
+                "reason_code": reason,
+                "observed_at": observed_at,
+            }
+            for index, (state, reason, observed_at) in enumerate(items, start=1)
+        ]
+
+    def test_two_deleted_answers_a_day_apart_qualify_for_the_deleted_label_only(self) -> None:
+        rows = self._rows(
+            ("deleted_explicit", "channel_does_not_exist", "2026-07-15T00:00:00+00:00"),
+            ("deleted_explicit", "channel_does_not_exist", "2026-07-16T01:00:00+00:00"),
+        )
+        now = availability._parse_time("2026-07-16T02:00:00+00:00")
+        deleted = availability._termination_eligibility_from_rows(
+            "deleted_explicit", "channel_does_not_exist", rows, now=now,
+            requested_channel_id=CHANNEL_ID, explicit_state="deleted_explicit",
+        )
+        self.assertTrue(deleted["eligible"])
+        self.assertEqual(deleted["designation"], "deleted")
+        self.assertEqual(deleted["matching_reason_code"], "channel_does_not_exist")
+        # No way around the 24 hours for a deleted channel.
+        self.assertFalse(deleted["minimum_separation_override_available"])
+
+        terminated = availability._termination_eligibility_from_rows(
+            "deleted_explicit", "channel_does_not_exist", rows, now=now,
+            requested_channel_id=CHANNEL_ID,
+        )
+        self.assertFalse(terminated["eligible"])
+        self.assertEqual(terminated["designation"], "terminated")
+
+        # The evidence itself says which label applies.
+        self.assertEqual(
+            availability._gone_eligibility_from_rows(
+                "deleted_explicit", "channel_does_not_exist", rows
+            )["designation"],
+            "deleted",
+        )
+        self.assertEqual(
+            availability._gone_eligibility_from_rows("accessible", None, [])["designation"],
+            "terminated",
+        )
+
+    def test_a_different_explicit_answer_restarts_the_count(self) -> None:
+        now = availability._parse_time("2026-07-20T00:00:00+00:00")
+        rows = self._rows(
+            ("deleted_explicit", "channel_does_not_exist", "2026-07-15T00:00:00+00:00"),
+            ("terminated_explicit", "channel_terminated", "2026-07-16T00:00:00+00:00"),
+            ("deleted_explicit", "channel_does_not_exist", "2026-07-17T00:00:00+00:00"),
+        )
+        result = availability._termination_eligibility_from_rows(
+            "deleted_explicit", "channel_does_not_exist", rows, now=now,
+            explicit_state="deleted_explicit",
+        )
+        self.assertFalse(result["eligible"])
+        self.assertEqual(result["matching_observations"], 1)
+        self.assertEqual(result["last_blocking_observation"]["state"], "terminated_explicit")
+        # And a deleted answer interrupts a run of termination notices.
+        rows = self._rows(
+            ("terminated_explicit", "channel_terminated", "2026-07-15T00:00:00+00:00"),
+            ("deleted_explicit", "channel_does_not_exist", "2026-07-16T00:00:00+00:00"),
+            ("terminated_explicit", "channel_terminated", "2026-07-17T00:00:00+00:00"),
+        )
+        result = availability._termination_eligibility_from_rows(
+            "terminated_explicit", "channel_terminated", rows, now=now,
+        )
+        self.assertFalse(result["eligible"])
+        self.assertEqual(result["matching_observations"], 1)
+
+    def test_a_deleted_answer_contradicted_by_the_api_is_conflicting(self) -> None:
+        raw_reason = self._channel_error("This channel does not exist.")
+        ytdlp = {
+            "state": "deleted_explicit", "reason_code": "channel_does_not_exist",
+            "raw_reason": raw_reason, "evidence": {"returncode": 1},
+        }
+        api = {
+            "state": "accessible", "reason_code": "api_resource_returned",
+            "raw_reason": "YouTube Data API returned the exact resource",
+            "evidence": {"returned_id": CHANNEL_ID},
+        }
+        with patch.object(availability, "_tool_version", return_value="test"):
+            result = availability._combine_probe("channel", ytdlp, api)
+        self.assertEqual(result["state"], "conflicting_evidence")
+
+    def test_stored_unknown_answers_holding_the_message_are_reread_as_deleted(self) -> None:
+        self._identity()
+        deleted_reason = self._channel_error("This channel does not exist.")
+        other_reason = self._channel_error("This channel is not available.")
+        evidence_json = json.dumps({
+            "classifier_version": "availability-v2",
+            "api_resource_exists": False,
+            "youtube_api": None,
+            "yt_dlp": {"returncode": 1, "raw_reason": deleted_reason},
+        })
+        with db.get_db() as conn:
+            for job_id, raw_reason, observed_at in (
+                ("one", deleted_reason, "2026-07-14T00:00:00+00:00"),
+                ("two", other_reason, "2026-07-14T12:00:00+00:00"),
+                ("three", deleted_reason, "2026-07-15T01:00:00+00:00"),
+            ):
+                conn.execute(
+                    """
+                    INSERT INTO availability_observations
+                        (job_id, subject_type, subject_id, channel_id,
+                         normalized_state, reason_code, provider, raw_reason,
+                         evidence_json, tool_version, observed_at)
+                    VALUES (?, 'channel', ?, ?, 'unavailable_unknown',
+                            'channel_unavailable_unknown', 'yt-dlp', ?, ?,
+                            '2026.03.17', ?)
+                    """,
+                    (job_id, CHANNEL_ID, CHANNEL_ID, raw_reason, evidence_json, observed_at),
+                )
+            conn.execute(
+                "UPDATE channel_identities SET current_state = 'unavailable_unknown', "
+                "current_reason_code = 'channel_unavailable_unknown', "
+                "current_state_at = '2026-07-15T01:00:00+00:00' WHERE channel_id = ?",
+                (CHANNEL_ID,),
+            )
+            conn.commit()
+
+        first = availability.reclassify_legacy_channel_observations()
+        second = availability.reclassify_legacy_channel_observations()
+
+        self.assertEqual(first["reclassified_observations"], 2)
+        self.assertEqual(second["reclassified_observations"], 0)
+        with db.get_db() as conn:
+            states = [
+                (row["job_id"], row["normalized_state"], row["reason_code"])
+                for row in conn.execute(
+                    "SELECT job_id, normalized_state, reason_code "
+                    "FROM availability_observations ORDER BY observation_id"
+                )
+            ]
+            identity = conn.execute(
+                "SELECT current_state, current_reason_code FROM channel_identities "
+                "WHERE channel_id = ?",
+                (CHANNEL_ID,),
+            ).fetchone()
+        self.assertEqual(states, [
+            ("one", "deleted_explicit", "channel_does_not_exist"),
+            ("two", "unavailable_unknown", "channel_unavailable_unknown"),
+            ("three", "deleted_explicit", "channel_does_not_exist"),
+        ])
+        self.assertEqual(
+            (identity["current_state"], identity["current_reason_code"]),
+            ("deleted_explicit", "channel_does_not_exist"),
+        )
+        # The two re-read answers are a day apart, so the label is available.
+        channel = availability.get_channel(CHANNEL_ID)
+        self.assertEqual(channel["eligible_designation"], "deleted")
+        self.assertTrue(channel["designation_candidate"])
+        self.assertFalse(channel["termination_candidate"])
+        listed = [
+            item for item in availability.list_channels() if item["channel_id"] == CHANNEL_ID
+        ][0]
+        self.assertEqual(listed["eligible_designation"], "deleted")
+
     def test_channel_termination_requires_anchored_exact_requested_id(self) -> None:
         message = "This channel was removed because it violated our Community Guidelines."
         cases = (

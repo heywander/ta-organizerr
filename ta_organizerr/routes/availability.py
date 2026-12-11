@@ -90,12 +90,16 @@ def api_availability_designation_plan(channel_id: str):
 def api_availability_designation_apply(channel_id: str):
     data = _optional_body()
     if not {"plan_token", "confirmation"}.issubset(data) or not set(data).issubset({
-        "plan_token", "confirmation", "override_minimum_separation"
+        "plan_token", "confirmation", "override_minimum_separation", "designation"
     }):
         raise availability.AvailabilityError(
             "Designation apply requires plan_token and confirmation, with optional "
-            "override_minimum_separation"
+            "designation and override_minimum_separation"
         )
+    # Requests from before a second designation existed name none.
+    designation = data.get("designation", "terminated")
+    if not isinstance(designation, str):
+        raise availability.AvailabilityError("designation must be a string")
     override = data.get("override_minimum_separation", False)
     if not isinstance(override, bool):
         raise availability.AvailabilityError(
@@ -108,6 +112,7 @@ def api_availability_designation_apply(channel_id: str):
             data["confirmation"],
             actor=_actor(),
             override_minimum_separation=override,
+            designation=designation,
         )
     })
 

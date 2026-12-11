@@ -74,9 +74,13 @@
         lastCheckedAt: string;
         lastAccessibleAt: string;
         reasonCode: string;
+        /** Enough evidence for a folder label: terminated or deleted, see labelKind. */
         terminationCandidate: boolean;
         terminationEligibility: TerminationEligibility;
+        /** The folder already carries a confirmed label of either kind. */
         terminationConfirmed: boolean;
+        /** Which label this channel's evidence is about. */
+        labelKind: "terminated" | "deleted";
         observationCount: number;
         localVideoCount: number;
         revision: string;
@@ -130,6 +134,13 @@
         expiresAt: string;
         minimumSeparationOverridden: boolean;
         confirmationPhrase: string;
+        designation: "terminated" | "deleted";
+    };
+
+    // Words for the two folder labels. Everything else about them is shared.
+    const LABELS = {
+        terminated: { marker: "[Terminated]", word: "terminated", noun: "termination", verb: "TERMINATE" },
+        deleted: { marker: "[Deleted]", word: "deleted", noun: "deletion", verb: "MARK DELETED" },
     };
 
     const channelStates = [
@@ -137,6 +148,8 @@
         ["accessible", "Accessible"],
         ["termination_candidate", "Termination candidate"],
         ["explicit_termination", "Explicit termination evidence"],
+        ["deletion_candidate", "Deletion candidate"],
+        ["explicit_deletion", "Deleted (does not exist)"],
         ["restricted", "Restricted"],
         ["unavailable_unknown", "Unavailable — unknown"],
         ["transient", "Transient / indeterminate"],
@@ -203,6 +216,8 @@
     $: selectedEligibilityCopy = selectedChannel
         ? terminationEligibilityMessage(selectedChannel.terminationEligibility)
         : null;
+    $: selectedLabel = LABELS[selectedChannel?.labelKind ?? "terminated"];
+    $: planLabel = LABELS[designationPlan?.designation ?? selectedChannel?.labelKind ?? "terminated"];
 
     $: filteredChannels = channels.filter((channel) => {
         const query = normalize(channelQuery);
@@ -229,7 +244,7 @@
     });
 
     $: confirmationPhrase = designationPlan?.confirmationPhrase || (
-        selectedChannel ? `TERMINATE ${selectedChannel.channelId}` : ""
+        selectedChannel ? `${planLabel.verb} ${selectedChannel.channelId}` : ""
     );
 
     $: mayApplyPlan = Boolean(
@@ -342,6 +357,7 @@
             raw?.storage_designation,
         );
         const candidate = boolValue(
+            raw?.designation_candidate,
             raw?.termination_candidate,
             aggregate?.termination_candidate,
             raw?.can_confirm_termination,
@@ -421,8 +437,15 @@
             terminationConfirmed: boolValue(
                 raw?.termination_confirmed,
                 aggregate?.termination_confirmed,
-                designation === "terminated",
+                designation === "terminated" || designation === "deleted",
             ),
+            labelKind:
+                designation === "deleted" ||
+                (designation !== "terminated" &&
+                    (raw?.termination_eligibility?.designation === "deleted" ||
+                        raw?.eligible_designation === "deleted"))
+                    ? "deleted"
+                    : "terminated",
             observationCount: numericValue(
                 raw?.observation_count ?? aggregate?.observation_count ?? evidence.length,
             ),
@@ -562,6 +585,7 @@
             minimumSeparationOverridden:
                 plan?.minimum_separation_overridden === true,
             confirmationPhrase: textValue(plan?.confirmation),
+            designation: plan?.designation === "deleted" ? "deleted" : "terminated",
         };
     }
 
@@ -996,6 +1020,7 @@
     async function createDesignationPlan(overrideMinimumSeparation = false) {
         if (!selectedChannelId || planningDesignation || applyingDesignation) return;
         const channelId = selectedChannelId;
+        const designation = selectedChannel?.labelKind ?? "terminated";
         const generation = ++designationGeneration;
         planningDesignation = true;
         designationPlan = null;
@@ -1008,7 +1033,7 @@
                     method: "POST",
                     headers: { "Content-Type": "application/json" },
                     body: JSON.stringify({
-                        designation: "terminated",
+                        designation,
                         override_minimum_separation: overrideMinimumSeparation,
                     }),
                 },
@@ -1030,6 +1055,7 @@
         if (!selectedChannelId || !designationPlan || !mayApplyPlan) return;
         const channelId = selectedChannelId;
         const planToken = designationPlan.token;
+        const designation = designationPlan.designation;
         const generation = ++designationGeneration;
         applyingDesignation = true;
         designationError = "";
@@ -1042,6 +1068,7 @@
                     body: JSON.stringify({
                         plan_token: planToken,
                         confirmation,
+                        designation,
                         override_minimum_separation:
                             designationPlan.minimumSeparationOverridden,
                     }),
@@ -1052,7 +1079,7 @@
             notify(
                 textValue(
                     data?.message,
-                    "The terminated designation was applied. The media contents were not rewritten.",
+                    `The ${LABELS[designation].marker} label was applied. The media contents were not rewritten.`,
                 ),
                 { tone: "success" },
             );
@@ -1082,10 +1109,11 @@
 
     function canonicalChannelState(channel: ChannelRecord): string {
         if (channel.terminationCandidate && !channel.terminationConfirmed) {
-            return "termination_candidate";
+            return channel.labelKind === "deleted" ? "deletion_candidate" : "termination_candidate";
         }
         const state = normalize(channel.state).replace(/[^a-z0-9]+/g, "_");
         if (state.includes("conflict")) return "conflicting";
+        if (state.includes("explicit") && state.includes("delet")) return "explicit_deletion";
         if (state.includes("explicit") && (state.includes("termin") || state.includes("suspend"))) {
             return "explicit_termination";
         }
@@ -1112,7 +1140,16 @@
         return state;
     }
 
+    const STATE_LABELS: Record<string, string> = {
+        deleted_explicit: "Deleted",
+        explicit_deletion: "Deleted",
+        terminated_explicit: "Terminated",
+        explicit_termination: "Terminated",
+        channel_does_not_exist: "Channel does not exist",
+    };
+
     function stateLabel(value: string): string {
+        if (STATE_LABELS[value]) return STATE_LABELS[value];
         return (value || "unchecked")
             .replace(/[_-]+/g, " ")
             .replace(/\b\w/g, (letter) => letter.toUpperCase());
@@ -1121,7 +1158,7 @@
     function stateTone(value: string): string {
         const state = normalize(value);
         if (state.includes("accessible") || state.includes("available") || state.includes("healthy")) return "good";
-        if (state.includes("termin") || state.includes("community") || state.includes("policy") || state.includes("private")) return "danger";
+        if (state.includes("termin") || state.includes("delet") || state.includes("community") || state.includes("policy") || state.includes("private")) return "danger";
         if (state.includes("candidate") || state.includes("restrict") || state.includes("conflict")) return "warning";
         return "muted";
     }
@@ -1230,7 +1267,10 @@
                 their exact YouTube IDs.
             </p>
             <p>
-                Terminated designation: the dry run inventories both symlinks and real files.
+                Folder labels: a channel YouTube removed can be labelled [Terminated], and a
+                channel that no longer exists ("This channel does not exist.") can be labelled
+                [Deleted]. Either needs two matching answers at least 24 hours apart, a dry run
+                and a typed confirmation. The dry run inventories both symlinks and real files.
                 Applying it changes the top-level channel folder name while preserving media
                 contents and link targets.
             </p>
@@ -1459,7 +1499,7 @@
                     <section class="panel designation-panel" aria-labelledby="designation-title">
                         <div class="panel-header">
                             <div>
-                                <h2 class="section-title" id="designation-title"><i class="bi bi-folder-symlink"></i> Terminated designation</h2>
+                                <h2 class="section-title" id="designation-title"><i class="bi bi-folder-symlink"></i> {selectedLabel.marker} folder label</h2>
                                 <p class="section-description">A separate, guarded filesystem action.</p>
                             </div>
                         </div>
@@ -1484,7 +1524,7 @@
                                 <div
                                     class="eligibility-threshold__bar"
                                     role="progressbar"
-                                    aria-label="Termination evidence threshold"
+                                    aria-label={`${selectedLabel.noun} evidence threshold`}
                                     aria-valuemin="0"
                                     aria-valuemax={selectedChannel.terminationEligibility.requiredObservations}
                                     aria-valuenow={selectedChannel.terminationEligibility.thresholdProgress}
@@ -1533,10 +1573,10 @@
                                 {/if}
                             </div>
 
-                            {#if selectedChannel.terminationConfirmed || selectedChannel.designation === "terminated"}
+                            {#if selectedChannel.terminationConfirmed}
                                 <div class="designation-state designation-state--confirmed">
                                     <i class="bi bi-check-circle"></i>
-                                    <span><strong>Designation confirmed</strong>The channel folder is registered with the terminated marker.</span>
+                                    <span><strong>Label confirmed</strong>The channel folder is registered with the {selectedLabel.marker} marker.</span>
                                 </div>
                             {:else if selectedChannel.terminationCandidate}
                                 <div class="designation-state designation-state--candidate">
@@ -1546,12 +1586,12 @@
                             {:else if selectedChannel.terminationEligibility.minimumSeparationOverrideAvailable}
                                 <div class="designation-state designation-state--override">
                                     <i class="bi bi-shield-exclamation"></i>
-                                    <span><strong>24-hour override available</strong>At least two distinct exact termination responses exist. An administrator may bypass only their required time separation.</span>
+                                    <span><strong>24-hour override available</strong>At least two distinct exact {selectedLabel.noun} responses exist. An administrator may bypass only their required time separation.</span>
                                 </div>
                             {:else}
                                 <div class="designation-state">
                                     <i class="bi bi-shield-lock"></i>
-                                    <span><strong>Rename action locked</strong>The server has not marked this channel as a termination candidate.</span>
+                                    <span><strong>Rename action locked</strong>The server has not marked this channel as a {selectedLabel.noun} candidate.</span>
                                 </div>
                             {/if}
 
@@ -1764,17 +1804,17 @@
                                 <strong>{designationPlan.minimumSeparationOverridden ? "Administrator override confirmation" : "Administrator confirmation"}</strong>
                                 <span>Type <code>{confirmationPhrase}</code> exactly. The plan token and current registry revision are revalidated by the server.</span>
                             </div>
-                            <input bind:value={confirmation} autocomplete="off" spellcheck="false" aria-label="Typed termination confirmation" placeholder={confirmationPhrase} disabled={!designationPlan.canApply || designationPlan.blockers.length > 0} />
+                            <input bind:value={confirmation} autocomplete="off" spellcheck="false" aria-label="Typed confirmation" placeholder={confirmationPhrase} disabled={!designationPlan.canApply || designationPlan.blockers.length > 0} />
                             <button class="button-danger" on:click={applyDesignation} disabled={!mayApplyPlan || applyingDesignation}>
                                 <i class:spin={applyingDesignation} class="bi bi-folder-symlink"></i>
-                                {applyingDesignation ? "Applying designation…" : "Apply terminated designation"}
+                                {applyingDesignation ? "Applying label…" : `Apply ${planLabel.marker} label`}
                             </button>
                         </div>
                     {:else if planningDesignation}
                         <EmptyState icon="bi-arrow-repeat spin">Building dry run…</EmptyState>
                     {:else}
                         <EmptyState icon="bi-clipboard-data">
-                            No dry run yet. Start one with "Review folder rename" under Terminated designation.
+                            No dry run yet. Start one with "Review folder rename" under the folder label panel.
                         </EmptyState>
                     {/if}
                 </Collapsible>

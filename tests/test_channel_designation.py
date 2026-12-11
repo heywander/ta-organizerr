@@ -68,6 +68,25 @@ class ChannelDesignationTests(unittest.TestCase):
             **kwargs,
         )
 
+    def test_the_deleted_marker_is_added_once_and_stacks_on_recovered(self) -> None:
+        component = channel_designation.component_for_designation
+        self.assertEqual(component("Gone Channel", "deleted"), "Gone Channel [Deleted]")
+        self.assertEqual(component("Gone Channel [Deleted]", "deleted"), "Gone Channel [Deleted]")
+        self.assertEqual(
+            channel_designation.resolve_channel_component(
+                "Gone Channel", provenance="recovered", designation="deleted"
+            ),
+            "Gone Channel [Recovered] [Deleted]",
+        )
+        self.assertEqual(
+            channel_designation.other_designation_marker("X [Terminated]", "deleted"),
+            "[Terminated]",
+        )
+        self.assertIsNone(channel_designation.other_designation_marker("X [Deleted]", "deleted"))
+        self.assertIsNone(channel_designation.other_designation_marker("X [Recovered]", "deleted"))
+        with self.assertRaises(channel_designation.ChannelDesignationError):
+            component("Gone Channel", "vanished")
+
     def test_component_resolver_preserves_recovered_provenance(self) -> None:
         self.assertEqual(
             channel_designation.component_for_designation(

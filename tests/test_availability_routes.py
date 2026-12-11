@@ -156,8 +156,39 @@ class AvailabilityRouteTests(unittest.TestCase):
             f"TERMINATE {CHANNEL_ID}",
             actor="route-tester",
             override_minimum_separation=False,
+            designation="terminated",
         )
         self.assertEqual(extra.status_code, 400)
+
+    def test_apply_forwards_the_deleted_designation(self) -> None:
+        self.login()
+        with patch.object(
+            availability_routes.availability_designation,
+            "apply_designation",
+            return_value={"success": True},
+        ) as apply:
+            response = self.client.post(
+                f"/api/availability/channels/{CHANNEL_ID}/designation/apply",
+                json={
+                    "plan_token": "c" * 64,
+                    "confirmation": f"MARK DELETED {CHANNEL_ID}",
+                    "designation": "deleted",
+                },
+            )
+            wrong_type = self.client.post(
+                f"/api/availability/channels/{CHANNEL_ID}/designation/apply",
+                json={"plan_token": "c" * 64, "confirmation": "x", "designation": 7},
+            )
+        self.assertEqual(response.status_code, 200)
+        apply.assert_called_once_with(
+            CHANNEL_ID,
+            "c" * 64,
+            f"MARK DELETED {CHANNEL_ID}",
+            actor="route-tester",
+            override_minimum_separation=False,
+            designation="deleted",
+        )
+        self.assertEqual(wrong_type.status_code, 400)
 
     def test_designation_override_requires_a_literal_boolean_and_is_forwarded(self) -> None:
         self.login()
@@ -207,6 +238,7 @@ class AvailabilityRouteTests(unittest.TestCase):
             f"BYPASS 24H AND TERMINATE {CHANNEL_ID}",
             actor="route-tester",
             override_minimum_separation=True,
+            designation="terminated",
         )
 
         for path, body in (

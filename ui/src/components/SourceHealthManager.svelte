@@ -645,7 +645,7 @@
                                 {#if video.channel_gone}
                                     <span
                                         class="tag tag--warn"
-                                        title="This channel is marked, or was last seen, as terminated. Its videos cannot be downloaded again."
+                                        title="This channel is labelled, or was last seen, as terminated or deleted. Its videos cannot be downloaded again."
                                     >
                                         Channel gone from YouTube
                                     </span>

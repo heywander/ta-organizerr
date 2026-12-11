@@ -268,7 +268,7 @@ def _registered_channel_components(
     """Resolve confirmed per-UCID storage overrides for the current scan.
 
     Availability observations alone never affect layout.  Only a persisted
-    designation with confirmation metadata may add the Terminated marker.
+    designation with confirmation metadata may add the Terminated or Deleted marker.
     The name map exists only for legacy hidden-channel enforcement; actual
     video placement uses the exact-ID map below.
     """

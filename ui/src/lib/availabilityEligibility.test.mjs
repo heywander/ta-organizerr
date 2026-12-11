@@ -155,3 +155,22 @@ test("exposes only a literal server-owned minimum-separation override", () => {
         );
     }
 });
+
+test("carries which folder label the evidence is about", () => {
+    const deleted = normalizeTerminationEligibility({
+        designation: "deleted",
+        eligible: false,
+        status: "latest_not_explicit",
+        reason_code: "channel_does_not_exist",
+    });
+    assert.equal(deleted.designation, "deleted");
+    assert.equal(deleted.matchingReasonCode, "channel_does_not_exist");
+    assert.match(terminationEligibilityMessage(deleted).detail, /explicit deletion evidence/);
+
+    const terminated = normalizeTerminationEligibility({
+        eligible: false,
+        status: "latest_not_explicit",
+    });
+    assert.equal(terminated.designation, "terminated");
+    assert.match(terminationEligibilityMessage(terminated).detail, /explicit termination evidence/);
+});

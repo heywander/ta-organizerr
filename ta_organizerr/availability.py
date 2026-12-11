@@ -59,6 +59,7 @@ _TERMINAL_STATES = {"completed", "failed", "cancelled", "interrupted", "paused"}
 _CHANNEL_STATES = {
     "accessible",
     "terminated_explicit",
+    "deleted_explicit",
     "restricted",
     "unavailable_unknown",
     "transient_failure",
@@ -98,6 +99,29 @@ _EXPLICIT_CHANNEL_ENFORCEMENT_RE = re.compile(
     r"(?P<action>terminated|suspended)\b(?:\s+.*)?[.!]?$",
     re.IGNORECASE,
 )
+
+# "This channel does not exist." is what YouTube serves for a channel that was
+# deleted, usually by its owner or with its Google account. It is as explicit
+# as a termination notice about the channel being gone, but it names no
+# enforcement action, so it is its own state and can only lead to its own
+# folder label.
+_CHANNEL_DOES_NOT_EXIST_RE = re.compile(
+    r"^this\s+channel\s+(?:does\s+not|doesn['\N{RIGHT SINGLE QUOTATION MARK}]t)\s+exist[.!]?$",
+    re.IGNORECASE,
+)
+
+# Channel states in which YouTube explicitly reports the channel as gone, and
+# the folder designation each one can lead to after repeated evidence.
+EXPLICIT_GONE_STATES = {
+    "terminated_explicit": "terminated",
+    "deleted_explicit": "deleted",
+}
+DESIGNATION_STATES = {designation: state for state, designation in EXPLICIT_GONE_STATES.items()}
+# The 24-hour wait can only be bypassed for an enforcement notice. A deleted
+# channel always waits the full interval.
+_MINIMUM_SEPARATION_OVERRIDE_REASONS = {
+    "terminated_explicit": frozenset({"channel_terminated", "channel_suspended"}),
+}
 
 _runtime_lock = threading.RLock()
 _threads: dict[str, threading.Thread] = {}
@@ -274,7 +298,7 @@ def _channel_row(
     eligibility: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     channel_id = row["channel_id"]
-    eligibility = eligibility or termination_eligibility(channel_id)
+    eligibility = eligibility or designation_eligibility(channel_id)
     return {
         "channel_id": channel_id,
         "display_name": row["display_name"] or channel_id,
@@ -288,7 +312,12 @@ def _channel_row(
         "current_state_at": row["current_state_at"],
         "last_accessible_at": row["last_accessible_at"],
         "revision": int(row["revision"] or 0),
-        "termination_candidate": eligibility["eligible"],
+        # Which folder label the evidence is about, and whether it now qualifies.
+        "eligible_designation": eligibility["designation"] if eligibility["eligible"] else None,
+        "designation_candidate": eligibility["eligible"],
+        "termination_candidate": bool(
+            eligibility["eligible"] and eligibility["designation"] == "terminated"
+        ),
         "termination_eligibility": eligibility,
         "local_video_count": int(local_video_count),
         "active_job_id": active_job_id,
@@ -349,7 +378,8 @@ def list_channels() -> list[dict[str, Any]]:
             FROM availability_observations
             WHERE subject_type = 'channel'
               AND normalized_state IN (
-                  'terminated_explicit', 'accessible', 'conflicting_evidence'
+                  'terminated_explicit', 'deleted_explicit', 'accessible',
+                  'conflicting_evidence'
               )
             ORDER BY channel_id, observed_at, observation_id
             """
@@ -363,7 +393,7 @@ def list_channels() -> list[dict[str, Any]]:
             local_counts.get(row["channel_id"], 0),
             active_jobs.get(row["channel_id"]),
             observation_counts.get(row["channel_id"], 0),
-            _termination_eligibility_from_rows(
+            _gone_eligibility_from_rows(
                 row["current_state"],
                 row["current_reason_code"],
                 channel_observations.get(row["channel_id"], []),
@@ -955,6 +985,8 @@ def _classify_failure(
                     else "channel_terminated"
                 ),
             }
+        if provider_message and _CHANNEL_DOES_NOT_EXIST_RE.fullmatch(provider_message):
+            return {"state": "deleted_explicit", "reason_code": "channel_does_not_exist"}
         return {"state": "unavailable_unknown", "reason_code": "channel_unavailable_unknown"}
 
     if "private video" in lowered or "video is private" in lowered:
@@ -1333,7 +1365,7 @@ def _combine_probe(subject_type: str, ytdlp: dict[str, Any], api: dict[str, Any]
     raw_ytdlp_reason = _clean_reason(ytdlp.get("raw_reason"))
     if api is not None:
         provider = "yt-dlp+youtube-data-api"
-        if subject_type == "channel" and ytdlp["state"] == "terminated_explicit" and api["state"] == "accessible":
+        if subject_type == "channel" and ytdlp["state"] in EXPLICIT_GONE_STATES and api["state"] == "accessible":
             result.update({
                 "state": "conflicting_evidence",
                 "reason_code": "api_reports_accessible",
@@ -1484,11 +1516,21 @@ def _legacy_channel_reclassification(
         else "unknown"
     )
 
-    # Unknown v2 results already passed the current classifier. Historical
+    # Unknown v2 results already passed the classifier of their time. Historical
     # explicit rows are always revalidated because v1 used a loose text search
-    # that did not bind evidence to the exact requested UCID.
-    if original_state != "terminated_explicit" and classifier_version != "availability-v1":
-        return None
+    # that did not bind evidence to the exact requested UCID. The one rule added
+    # since is the exact "This channel does not exist." message, so unknown v2
+    # rows are re-read only when they hold exactly that.
+    if original_state not in EXPLICIT_GONE_STATES and classifier_version != "availability-v1":
+        stored_message = _yt_dlp_channel_message(
+            str(row["raw_reason"] or ""), row["subject_id"]
+        )
+        if not (
+            original_state == "unavailable_unknown"
+            and stored_message
+            and _CHANNEL_DOES_NOT_EXIST_RE.fullmatch(stored_message)
+        ):
+            return None
 
     classified = _classify_failure(
         "channel",
@@ -1500,7 +1542,7 @@ def _legacy_channel_reclassification(
         classified.get("reason_code") or "channel_unavailable_unknown"
     )
 
-    if state == "terminated_explicit" and provider == "yt-dlp+youtube-data-api":
+    if state in EXPLICIT_GONE_STATES and provider == "yt-dlp+youtube-data-api":
         # Missing API structure cannot corroborate or contradict the provider;
         # fail closed instead of allowing an old explicit row to unlock action.
         if evidence is None or "api_resource_exists" not in evidence:
@@ -1540,7 +1582,7 @@ def _legacy_channel_reclassification(
         },
         "signal": (
             "exact_channel_provider_message"
-            if state in {"terminated_explicit", "conflicting_evidence"}
+            if state in EXPLICIT_GONE_STATES or state == "conflicting_evidence"
             else "provider_message_not_explicit"
         ),
     }
@@ -1672,7 +1714,7 @@ def reclassify_legacy_channel_observations() -> dict[str, int]:
             WHERE subject_type = 'channel'
               AND subject_id = channel_id
               AND normalized_state IN (
-                  'unavailable_unknown', 'terminated_explicit'
+                  'unavailable_unknown', 'terminated_explicit', 'deleted_explicit'
               )
               AND provider IN ('yt-dlp', 'yt-dlp+youtube-data-api')
             ORDER BY observation_id
@@ -1777,7 +1819,21 @@ def _termination_eligibility_from_rows(
     *,
     now: datetime | None = None,
     requested_channel_id: str | None = None,
+    explicit_state: str = "terminated_explicit",
 ) -> dict[str, Any]:
+    """Repeated-explicit-evidence rule for one "gone" state.
+
+    ``explicit_state`` is the channel state the evidence must show:
+    ``terminated_explicit`` or ``deleted_explicit``. An observation of the
+    other explicit state, like an accessible or conflicting one, restarts the
+    count: the two say different things about the channel.
+    """
+    if explicit_state not in EXPLICIT_GONE_STATES:
+        raise ValueError("Unknown explicit channel state")
+    blocking_states = {"accessible", "conflicting_evidence"} | (
+        set(EXPLICIT_GONE_STATES) - {explicit_state}
+    )
+
     def value(row: sqlite3.Row, key: str) -> Any:
         try:
             return row[key]
@@ -1842,18 +1898,20 @@ def _termination_eligibility_from_rows(
     explicit_rows = [
         row
         for row in ordered_rows
-        if value(row, "normalized_state") == "terminated_explicit"
+        if value(row, "normalized_state") == explicit_state
     ]
     reason = (
         (
             current_reason_code
-            if current_state == "terminated_explicit"
+            if current_state == explicit_state
             else value(explicit_rows[-1], "reason_code")
         )
         if explicit_rows
         else None
     )
     base = {
+        "designation": EXPLICIT_GONE_STATES[explicit_state],
+        "explicit_state": explicit_state,
         "eligible": False,
         "status": "no_matching_evidence",
         "required_observations": 2,
@@ -1896,7 +1954,7 @@ def _termination_eligibility_from_rows(
     matching = [
         row
         for row in ordered_rows
-        if value(row, "normalized_state") == "terminated_explicit"
+        if value(row, "normalized_state") == explicit_state
         and value(row, "reason_code") == reason
     ]
     base["historical_matching_observations"] = len(matching)
@@ -1904,8 +1962,7 @@ def _termination_eligibility_from_rows(
     blocking_indexes = [
         index
         for index, row in enumerate(ordered_rows)
-        if value(row, "normalized_state")
-        in {"accessible", "conflicting_evidence"}
+        if value(row, "normalized_state") in blocking_states
     ]
     last_blocking_index = blocking_indexes[-1] if blocking_indexes else -1
     if last_blocking_index >= 0:
@@ -1919,7 +1976,7 @@ def _termination_eligibility_from_rows(
         row
         for index, row in enumerate(ordered_rows)
         if index > last_blocking_index
-        and value(row, "normalized_state") == "terminated_explicit"
+        and value(row, "normalized_state") == explicit_state
         and value(row, "reason_code") == reason
     ]
     base["matching_observations"] = len(counting)
@@ -1962,12 +2019,12 @@ def _termination_eligibility_from_rows(
                 diagnostic(qualifying_second),
             ]
 
-    if current_state != "terminated_explicit":
+    if current_state != explicit_state:
         last_matching_index = max(
             (
                 index
                 for index, row in enumerate(ordered_rows)
-                if value(row, "normalized_state") == "terminated_explicit"
+                if value(row, "normalized_state") == explicit_state
                 and value(row, "reason_code") == reason
             ),
             default=-1,
@@ -2002,8 +2059,8 @@ def _termination_eligibility_from_rows(
     if (
         qualifying_second is None
         and requested_channel_id is not None
-        and current_state == "terminated_explicit"
-        and reason in {"channel_terminated", "channel_suspended"}
+        and current_state == explicit_state
+        and reason in _MINIMUM_SEPARATION_OVERRIDE_REASONS.get(explicit_state, frozenset())
     ):
         override_basis: list[dict[str, Any]] = []
         seen_jobs: set[str] = set()
@@ -2071,7 +2128,7 @@ def _termination_eligibility_from_rows(
                     and isinstance(entry.get("to"), dict)
                     and entry["to"].get("classifier_version")
                     == _CLASSIFIER_VERSION
-                    and entry["to"].get("state") == "terminated_explicit"
+                    and entry["to"].get("state") == explicit_state
                     and entry["to"].get("reason_code") == reason
                     for entry in history
                 ):
@@ -2082,7 +2139,7 @@ def _termination_eligibility_from_rows(
                 requested_subject_id=requested_channel_id,
             )
             if (
-                classified.get("state") != "terminated_explicit"
+                classified.get("state") != explicit_state
                 or classified.get("reason_code") != reason
             ):
                 continue
@@ -2110,8 +2167,60 @@ def _termination_eligibility_from_rows(
     return base
 
 
-def termination_eligibility(channel_id: str) -> dict[str, Any]:
-    """Return repeated-explicit-evidence eligibility; never confirms a designation."""
+def _applicable_explicit_state(
+    current_state: str | None, rows: list[Any]
+) -> str:
+    """Which "gone" answer a channel's evidence is about.
+
+    The current state decides when it is explicit. Otherwise it is whichever
+    explicit answer was seen most recently, and termination when there is none.
+    """
+    if current_state in EXPLICIT_GONE_STATES:
+        return str(current_state)
+    # Rows arrive oldest first.
+    latest = "terminated_explicit"
+    for row in rows:
+        try:
+            state = row["normalized_state"]
+        except (IndexError, KeyError):
+            continue
+        if state in EXPLICIT_GONE_STATES:
+            latest = state
+    return latest
+
+
+def _gone_eligibility_from_rows(
+    current_state: str | None,
+    current_reason_code: str | None,
+    rows: list[Any],
+    *,
+    requested_channel_id: str | None = None,
+    designation: str | None = None,
+) -> dict[str, Any]:
+    """Eligibility for the given folder designation, or the applicable one."""
+    if designation is None:
+        explicit_state = _applicable_explicit_state(current_state, rows)
+    else:
+        explicit_state = DESIGNATION_STATES.get(designation, "")
+        if not explicit_state:
+            raise AvailabilityError("Unknown channel designation")
+    return _termination_eligibility_from_rows(
+        current_state,
+        current_reason_code,
+        rows,
+        requested_channel_id=requested_channel_id,
+        explicit_state=explicit_state,
+    )
+
+
+def designation_eligibility(
+    channel_id: str, designation: str | None = None
+) -> dict[str, Any]:
+    """Return repeated-explicit-evidence eligibility; never confirms a designation.
+
+    With no designation named, the answer is about whichever "gone" state the
+    channel's evidence currently points to.
+    """
     channel_id = validate_channel_id(channel_id)
     with get_db() as conn:
         identity = conn.execute(
@@ -2128,12 +2237,18 @@ def termination_eligibility(channel_id: str) -> dict[str, Any]:
             """,
             (channel_id,),
         ).fetchall()
-    return _termination_eligibility_from_rows(
+    return _gone_eligibility_from_rows(
         identity["current_state"] if identity else None,
         identity["current_reason_code"] if identity else None,
         rows,
         requested_channel_id=channel_id,
+        designation=designation,
     )
+
+
+def termination_eligibility(channel_id: str) -> dict[str, Any]:
+    """Eligibility for the terminated designation specifically."""
+    return designation_eligibility(channel_id, "terminated")
 
 
 def _job_row(row: sqlite3.Row) -> dict[str, Any]:
@@ -2798,16 +2913,25 @@ def run_job(job_id: str) -> None:
                 (channel_id,),
             ).fetchone()
         channel_state = channel_result.get("state")
-        already_terminated = bool(identity and identity["designation"] == "terminated")
-        if already_terminated or channel_state == "terminated_explicit":
+        designated = identity["designation"] if identity else None
+        gone_as = (
+            designated
+            if designated in DESIGNATION_STATES
+            else EXPLICIT_GONE_STATES.get(str(channel_state))
+        )
+        if gone_as:
             _finish_video_job(
                 job_id,
                 status="completed",
-                phase="channel_terminated",
+                phase=f"channel_{gone_as}",
                 successes=0,
                 failures=0,
                 total=0,
-                message="Channel is explicitly terminated; individual video probes were skipped",
+                message=(
+                    "Channel is explicitly terminated; individual video probes were skipped"
+                    if gone_as == "terminated"
+                    else "Channel no longer exists; individual video probes were skipped"
+                ),
             )
             return
         if channel_state != "accessible":

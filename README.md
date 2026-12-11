@@ -327,18 +327,24 @@ Addresses from earlier versions (`/reconciliation`, `/availability`,
   establish termination. Channel enforcement evidence is accepted only from an
   anchored yt-dlp `youtube:tab` response for the exact, case-sensitive requested
   UCID. This includes YouTube's explicit "channel was removed because it violated
-  our Community Guidelines" response; generic unavailable or nonexistent text
-  remains unknown. On upgrade, stored availability-v1 channel observations are
-  transactionally revalidated from their preserved raw provider response and
-  retain a classification-history audit entry. A channel becomes eligible for
-  administrator review only after two matching explicit termination observations
-  at least 24 hours apart with no successful or conflicting observation between
-  them. Malformed and future-dated timestamps cannot qualify. The Availability
+  our Community Guidelines" response. The exact response "This channel does not
+  exist." is recorded as its own state, **Deleted**: the channel is gone, but
+  no enforcement action is stated, so it never counts as termination. Other
+  generic unavailable text remains unknown. On upgrade, stored channel
+  observations are transactionally re-read from their preserved raw provider
+  response (availability-v1 rows in full; later "unknown" rows only when they
+  hold the exact "does not exist" message) and retain a classification-history
+  audit entry. A channel becomes eligible for administrator review only after
+  two matching explicit observations of the same kind (termination, or
+  deletion) at least 24 hours apart with no successful, conflicting, or
+  other-kind explicit observation between them. Malformed and future-dated timestamps cannot qualify. The Availability
   page shows the exact observations that count and the earliest useful follow-up
   time; YouTube Data API corroboration remains optional. Checks do
   not rename folders or alter media; folder designation is a separate guarded
-  action. A confirmed designation appends `[Terminated]` to the persisted
-  channel component (for example, `Name [Recovered] [Terminated]`). The whole
+  action. A confirmed designation appends `[Terminated]`, or `[Deleted]` for a
+  channel that no longer exists, to the persisted channel component (for
+  example, `Name [Recovered] [Terminated]`). A folder never carries both
+  markers. The whole
   folder is atomically renamed when the destination is absent. An existing
   destination is consolidated only when its exact canonical channel ID is
   proven to match and every relative path is collision-free; nothing is
@@ -349,7 +355,9 @@ Addresses from earlier versions (`/reconciliation`, `/availability`,
   only the 24-hour separation after two distinct jobs have returned exact,
   matching availability-v2 termination responses for the current UCID. The
   override retains every filesystem safeguard, uses a separate plan token, and
-  requires `BYPASS 24H AND TERMINATE <UCID>` as typed confirmation. Successful
+  requires `BYPASS 24H AND TERMINATE <UCID>` as typed confirmation. The
+  `[Deleted]` label uses `MARK DELETED <UCID>` and has no bypass: a deleted
+  channel always waits the full 24 hours. Successful
   normal and override designations are written atomically to the designation
   audit table. `YOUTUBE_API_KEY` is optional
   corroboration and is never stored. Jobs continue when the browser leaves the
@@ -559,8 +567,8 @@ time:
 1. Checks with yt-dlp that the channel is still on YouTube, then that the
    video is. A channel answer is reused for a day (a week when the channel is
    gone), so many damaged videos in one channel cost one channel lookup, and a
-   channel marked terminated under **Health → Online availability** is never
-   looked up. If the channel is gone, or the video is private, removed, or
+   channel labelled terminated or deleted under **Health → Online
+   availability** is never looked up. If the channel is gone, or the video is private, removed, or
    otherwise gone, nothing else happens and the damaged file is left exactly
    as it is. Such videos are tagged "Channel gone from YouTube" in the list.
 2. Copies the damaged file to

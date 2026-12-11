@@ -1514,8 +1514,8 @@ def _step_queued(row: dict[str, Any], now: datetime) -> None:
 
 
 # How long a stored "this channel is reachable" answer is trusted before the
-# channel is asked about again. A terminated answer is trusted for as long as
-# an unavailable video waits before it is retried.
+# channel is asked about again. A "gone" answer (terminated or deleted) is
+# trusted for as long as an unavailable video waits before it is retried.
 _CHANNEL_ACCESSIBLE_FRESH = timedelta(hours=24)
 
 
@@ -1530,12 +1530,12 @@ def _stored_channel_state(channel_id: str) -> dict[str, Any] | None:
 
 
 def channel_known_gone(stored: dict[str, Any] | None) -> bool:
-    """A channel an administrator marked terminated, or last seen terminated."""
+    """A channel marked terminated or deleted, or last seen as either."""
     return bool(
         stored
         and (
-            stored.get("designation") == "terminated"
-            or stored.get("current_state") == "terminated_explicit"
+            stored.get("designation") in availability.DESIGNATION_STATES
+            or stored.get("current_state") in availability.EXPLICIT_GONE_STATES
         )
     )
 
@@ -1552,18 +1552,22 @@ def _channel_check(
     """
     stored = _stored_channel_state(channel_id)
     if stored is not None:
-        if stored["designation"] == "terminated":
-            return "terminated_explicit", "designated_terminated", False
+        if stored["designation"] in availability.DESIGNATION_STATES:
+            return (
+                availability.DESIGNATION_STATES[stored["designation"]],
+                f"designated_{stored['designation']}",
+                False,
+            )
         try:
             age = now - availability._parse_time(str(stored["current_state_at"]))
         except (TypeError, ValueError):
             age = None
         if age is not None and age >= timedelta(0):
             if (
-                stored["current_state"] == "terminated_explicit"
+                stored["current_state"] in availability.EXPLICIT_GONE_STATES
                 and age <= timedelta(days=SOURCE_HEALTH_UNAVAILABLE_RETRY_DAYS)
             ):
-                return "terminated_explicit", stored["current_reason_code"], False
+                return stored["current_state"], stored["current_reason_code"], False
             if stored["current_state"] == "accessible" and age <= _CHANNEL_ACCESSIBLE_FRESH:
                 return "accessible", stored["current_reason_code"], False
     try:
@@ -1617,12 +1621,13 @@ def _step_probing(row: dict[str, Any], now: datetime) -> None:
         channel_state, channel_reason, channel_pause = _channel_check(
             channel_id, row["redownload_id"], now
         )
-        if channel_state == "terminated_explicit":
+        if channel_state in availability.EXPLICIT_GONE_STATES:
             _finish(
                 row, "unavailable",
                 "The channel is no longer on YouTube, so this video cannot be downloaded "
                 "again. The damaged file was left untouched.",
-                now, availability_state="channel_terminated",
+                now,
+                availability_state=f"channel_{availability.EXPLICIT_GONE_STATES[channel_state]}",
                 availability_reason=channel_reason,
             )
             return

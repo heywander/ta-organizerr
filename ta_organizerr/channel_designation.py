@@ -44,8 +44,14 @@ from .utils import channel_component
 
 
 _CHANNEL_ID_RE = re.compile(r"^UC[a-zA-Z0-9_-]{22}$")
-_DESIGNATIONS = {"terminated"}
 _TERMINATED_SUFFIX = " [Terminated]"
+_DELETED_SUFFIX = " [Deleted]"
+# Each confirmed designation and the marker it appends to the channel folder.
+DESIGNATION_SUFFIXES = {
+    "terminated": _TERMINATED_SUFFIX,
+    "deleted": _DELETED_SUFFIX,
+}
+_DESIGNATIONS = set(DESIGNATION_SUFFIXES)
 _RECOVERED_SUFFIX = " [Recovered]"
 _JOURNAL_SCHEMA = 1
 _PLAN_SCHEMA = 1
@@ -94,7 +100,7 @@ def _validated_channel_id(value: object) -> str:
 
 def _validated_designation(value: object) -> str:
     if value not in _DESIGNATIONS:
-        raise ChannelDesignationError("Only the terminated designation is supported")
+        raise ChannelDesignationError("Unknown channel designation")
     return str(value)
 
 
@@ -123,18 +129,27 @@ def component_for_designation(
 
     The function is intentionally idempotent and operates on the already
     persisted component.  A recovered component therefore becomes
-    ``Name [Recovered] [Terminated]`` without losing its provenance marker.
+    ``Name [Recovered] [Terminated]`` (or ``... [Deleted]``) without losing
+    its provenance marker.
     """
 
     component = _validated_component(component)
     if designation in (None, "", "none"):
         return component
     designation = _validated_designation(designation)
-    if designation == "terminated" and not component.casefold().endswith(
-        _TERMINATED_SUFFIX.casefold()
-    ):
-        component = f"{component}{_TERMINATED_SUFFIX}"
+    suffix = DESIGNATION_SUFFIXES[designation]
+    if not component.casefold().endswith(suffix.casefold()):
+        component = f"{component}{suffix}"
     return _validated_component(component, "designated component")
+
+
+def other_designation_marker(component: str, designation: str) -> str | None:
+    """The marker of a different designation that the folder name already ends with."""
+    folded = component.casefold()
+    for name, suffix in DESIGNATION_SUFFIXES.items():
+        if name != designation and folded.endswith(suffix.casefold()):
+            return suffix.strip()
+    return None
 
 
 def resolve_channel_component(

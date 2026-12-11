@@ -158,6 +158,8 @@ export function normalizeTerminationEligibility(raw, fallbackCandidate = false) 
         ),
         minimumSeparationOverrideAvailable:
             source?.minimum_separation_override_available === true,
+        // Which folder label this evidence is about.
+        designation: source?.designation === "deleted" ? "deleted" : "terminated",
     };
 }
 
@@ -178,7 +180,7 @@ export function terminationEligibilityMessage(eligibility, now = Date.now()) {
         return {
             tone: "warning",
             title: "Evidence sequence reset",
-            detail: "A later accessible or conflicting observation prevents earlier explicit evidence from counting.",
+            detail: "A later accessible, conflicting, or different explicit observation prevents earlier explicit evidence from counting.",
             followupReady: false,
         };
     }
@@ -186,7 +188,7 @@ export function terminationEligibilityMessage(eligibility, now = Date.now()) {
         return {
             tone: "warning",
             title: "Latest result is not explicit",
-            detail: "Matching history exists, but the current channel state is not explicit termination evidence. Check again before review.",
+            detail: `Matching history exists, but the current channel state is not explicit ${eligibility?.designation === "deleted" ? "deletion" : "termination"} evidence. Check again before review.`,
             followupReady,
         };
     }

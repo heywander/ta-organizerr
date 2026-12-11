@@ -67,3 +67,17 @@ test("bounds structured JSON rendered into the disclosure", () => {
     assert.ok(rendered.length < 100);
     assert.match(rendered, /truncated/);
 });
+
+test("a deleted answer is explicit evidence too", () => {
+    const observation = normalizeAvailabilityEvidence({
+        observation_id: 7,
+        normalized_state: "deleted_explicit",
+        reason_code: "channel_does_not_exist",
+        raw_reason: "This channel does not exist.",
+    });
+    assert.equal(observation.explicit, true);
+    assert.equal(
+        normalizeAvailabilityEvidence({ normalized_state: "unavailable_unknown" }).explicit,
+        false,
+    );
+});

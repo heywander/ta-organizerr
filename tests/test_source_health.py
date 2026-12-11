@@ -795,6 +795,39 @@ class RedownloadTests(SourceHealthTestCase):
         self.mocks["channel_probe"].assert_called_once()
         self.mocks["probe"].assert_not_called()
 
+    def test_a_deleted_channel_stops_the_attempt_the_same_way(self) -> None:
+        self.make_bad()
+        self.mocks["channel_probe"].return_value = {
+            "state": "deleted_explicit", "reason_code": "channel_does_not_exist",
+        }
+        rid = self.start()
+        now = T0 + timedelta(hours=2)
+        self.step(now)
+        self.step(now)
+        attempt = self.attempt(rid)
+        self.assertEqual(attempt["status"], "unavailable")
+        self.assertEqual(attempt["availability_state"], "channel_deleted")
+        self.mocks["probe"].assert_not_called()
+        self.mocks["request"].assert_not_called()
+        self.assertTrue(source_health._video_payload(VIDEO)["channel_gone"])
+
+    def test_a_channel_labelled_deleted_is_never_looked_up(self) -> None:
+        self.make_bad()
+        with db.get_db() as conn:
+            availability.upsert_channel_identity(conn, CHANNEL)
+            conn.execute(
+                "UPDATE channel_identities SET designation = 'deleted' WHERE channel_id = ?",
+                (CHANNEL,),
+            )
+            conn.commit()
+        rid = self.start()
+        now = T0 + timedelta(hours=2)
+        self.step(now)
+        self.step(now)
+        self.assertEqual(self.attempt(rid)["status"], "unavailable")
+        self.mocks["channel_probe"].assert_not_called()
+        self.mocks["probe"].assert_not_called()
+
     def test_a_channel_marked_terminated_is_never_looked_up(self) -> None:
         self.make_bad()
         with db.get_db() as conn:
