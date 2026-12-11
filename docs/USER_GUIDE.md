@@ -1,0 +1,325 @@
+# TubeSorter user guide
+
+How to use TubeSorter day to day. For installation see the
+[README](../README.md#quick-start); for every setting and the technical
+detail behind each feature see the [README reference](../README.md#operations).
+
+- [What TubeSorter does](#what-tubesorter-does)
+- [First run](#first-run)
+- [Finding your way around](#finding-your-way-around)
+- [Library](#library)
+- [Health](#health)
+  - [A video will not play](#a-video-will-not-play)
+  - [Check one channel's files](#check-one-channels-files)
+  - [A link is broken](#a-link-is-broken)
+  - [A channel is gone from YouTube](#a-channel-is-gone-from-youtube)
+- [Recovery](#recovery)
+  - [Files TubeArchivist does not know about](#files-tubearchivist-does-not-know-about)
+  - [Rebuild a channel whose names were lost](#rebuild-a-channel-whose-names-were-lost)
+  - [Find lost names in the Wayback Machine](#find-lost-names-in-the-wayback-machine)
+  - [Salvage a damaged file](#salvage-a-damaged-file)
+  - [Clean up leftovers](#clean-up-leftovers)
+- [Maintenance](#maintenance)
+- [Alerts](#alerts)
+- [What TubeSorter will and will not touch](#what-tubesorter-will-and-will-not-touch)
+
+## What TubeSorter does
+
+TubeArchivist stores downloads as `<channel ID>/<video ID>.mp4`. That is fine
+for TubeArchivist and unreadable for people and media servers. TubeSorter
+builds a second folder tree of **links** named by channel, date and title:
+
+```text
+target/
+  Channel Name/
+    2025-01-01 - Video Title/
+      video.mp4  ->  the original download
+```
+
+Point Jellyfin, Plex or a file browser at `target/`. The downloads themselves
+stay where TubeArchivist put them. On top of that, TubeSorter watches the
+downloads for damage, notices channels that have left YouTube, and helps you
+rebuild a channel when TubeArchivist's own records are gone.
+
+## First run
+
+1. Open TubeSorter in a browser (port `8002` by default).
+2. You are sent to **First-run setup**. Create the administrator account.
+3. Sign in. On the **Library** page press **Run full scan**.
+4. When the scan finishes, the video list fills in and `target/` holds your
+   library. After that a scan runs by itself every `SCAN_INTERVAL` minutes.
+
+If the list stays empty, check `API_URL`, `API_TOKEN` and `HOST_SOURCE_BASE`
+in your `.env` (see [Troubleshooting](../README.md#troubleshooting)).
+
+## Finding your way around
+
+The top bar has four areas. Each area except Library has a row of sub-tabs
+under it.
+
+| Area | Go here to |
+|---|---|
+| **Library** | See every organized video and run a scan |
+| **Health** | See what is wrong: files that will not play, broken links, channels gone from YouTube |
+| **Recovery** | Deal with files TubeArchivist no longer knows, rebuild channels, salvage damaged files |
+| **Maintenance** | Housekeeping: repair links, channel names, hidden channels, transcoding, the activity log |
+
+Three things work the same on every page:
+
+- **How this works** under the page title opens a short explanation. It stays
+  open or closed the way you left it.
+- A row usually shows **one main button** for what that row needs next. Other
+  actions are under **More**.
+- Results of an action appear as a short message in the bottom corner.
+
+Two badges can appear at the right of the top bar. Both are hidden when there
+is nothing to report, and both are links:
+
+- **Jobs** ("2 running · 1 queued · 3 finished"): channel inspections.
+- **Health** ("3 will not play · 1 channel gone"): things that need attention.
+
+## Library
+
+The list of every video TubeSorter has organized, with filters for status and
+channel and a search box. The three numbers at the top are total videos,
+videos whose link is in place, and videos that are missing or in error.
+
+- **Run full scan** reads TubeArchivist's video list and creates or repairs
+  links. Use it after adding channels or changing settings.
+- **Activity** at the bottom opens the live log of what a scan is doing.
+
+## Health
+
+### A video will not play
+
+**Health → Files** lists downloads that no longer play.
+
+How files get onto the list:
+
+- Once a day every file gets a quick check that it opens as a video.
+- A slow background pass fully decodes files a few per hour, which finds
+  damage in the middle of a file that the quick check cannot see.
+- A file is marked **Will not play** only after it fails twice on the same
+  bytes, or fails a full decode. Checking never changes a file.
+
+The tiles at the top are also the filter: click **Will not play**,
+**Suspect**, **Re-downloads** and so on to change what the list shows.
+
+What you can do with a row:
+
+| Button | What it does |
+|---|---|
+| **Re-download** | Asks TubeArchivist to download the video again. Needs TubeArchivist 0.5.10 or newer and an **admin** API token. |
+| **Check again** | Queues a full decode of this file ahead of the routine pass. |
+| **Dismiss** | Hides the row if you accept the damage. **Show dismissed** brings such rows back. |
+| **Keep new file** | Appears when a re-download finished but looks shorter or lower quality than the old file. Accepts it anyway. |
+| **Delete kept copy** | Deletes the copy of the damaged file that was kept during a re-download. |
+
+What a re-download does, in order:
+
+1. Checks the channel is still on YouTube, then the video. If either is gone,
+   it stops and leaves the damaged file exactly as it is.
+2. Copies the damaged file aside and verifies the copy.
+3. Asks TubeArchivist to download the video again.
+4. Fully decodes the new file. Only when it is clean, and not shorter or
+   lower resolution than the old one, is the kept copy deleted.
+
+**Re-download and alerts** at the bottom of the page has a switch to do this
+automatically for videos whose damage was confirmed twice. It is off by
+default. Try one manual re-download first.
+
+### Check one channel's files
+
+On **Health → Files**, pick a channel in the **Channel** box and press
+**Check this channel**. Every file in that channel gets the quick check right
+away and is then fully decoded, one after another, ahead of the routine pass.
+A large channel of long videos can take many hours. **Stop channel check**
+withdraws what has not run yet and keeps the results so far.
+
+### A link is broken
+
+**Health → Links** compares the library's links with the files they should
+point to. The tiles are the filter: **Healthy**, **Repair available**,
+**Manual review**, **Invalid / corrupt**, **Real file in link path**,
+**Truly missing**.
+
+Each entry shows the action that fits it, for example **Repair Link**; other
+allowed actions are under **More**. **Preview** plays a candidate file before
+you choose it. Nothing here deletes a real media file: **Remove Broken Link**
+only removes a link that is already broken, and **Forget Stale Record** only
+removes a database row.
+
+### A channel is gone from YouTube
+
+**Health → Online availability** records what YouTube answers for each
+channel.
+
+| Badge | Meaning |
+|---|---|
+| **Accessible** | The channel page loads. |
+| **Terminated** | YouTube says it removed or terminated the channel. |
+| **Deleted** | YouTube says "This channel does not exist." The channel is gone, with no reason given. |
+| **Unavailable unknown** | Something else went wrong. Not proof of anything. |
+
+TubeSorter does the waiting for you:
+
+- When a channel reads Terminated or Deleted, the second check runs by itself
+  24 hours later. Every channel is also rechecked every 7 days.
+- When two matching answers lie at least 24 hours apart, the channel is
+  confirmed gone. The top bar shows "1 channel gone" and an alert is sent if
+  you set up a webhook.
+
+Labelling the folder so you can see it in your library:
+
+1. Select the channel and look at the **folder label** panel. It reads
+   "Evidence threshold satisfied" once the channel is confirmed.
+2. Press **Review folder rename**. A dry run shows the current and the new
+   folder name, for example `Channel Name [Terminated]` or
+   `Channel Name [Deleted]`, and everything inside it.
+3. Type the confirmation phrase shown and press **Apply**. Only the folder of
+   links is renamed. The downloads are not touched.
+
+To have TubeSorter rename confirmed folders without asking, open **Automatic
+checks and labels** at the top of the page and switch on **Rename confirmed
+folders automatically**. It is off by default.
+
+If a channel comes back, you get one "is back" alert. Select the channel and
+press **Remove this label** to rename the folder back.
+
+A channel that is confirmed gone is also skipped by Re-download, since its
+videos can no longer be fetched.
+
+## Recovery
+
+### Files TubeArchivist does not know about
+
+**Recovery → Unindexed** lists video files in the downloads whose video ID
+TubeArchivist has no record of. Press **Run scan** to fill the list.
+
+- **Recover** fetches the video's details from YouTube and stages the file
+  with them in the import folder, for TubeArchivist to import again. If
+  YouTube no longer has the video, the file moves to **Clean up → Marked
+  lost** instead.
+- **More → Preview** plays the file. **More → Salvage this file** opens it in
+  [Salvage](#salvage-a-damaged-file).
+- To bring back a whole channel, choose its channel ID in the **Source
+  channel ID** box and press **Investigate channel**. That starts the flow
+  described next.
+
+### Rebuild a channel whose names were lost
+
+Use this when TubeArchivist has lost a channel's records and you are left
+with a folder named by a raw channel ID such as `UCO6gtr...`, full of files
+named by video ID.
+
+1. Open **Recovery → Rebuild channels**, choose the channel folder and press
+   **Name and rebuild channel**.
+2. **Step 1, Channel.** Type the channel's name. The links **Open YouTube
+   channel** and **Find channel in Wayback** help you find it, and
+   [Names from Wayback](#find-lost-names-in-the-wayback-machine) can offer
+   the names the channel used over the years. Press **Continue to
+   inspection**.
+3. **Step 2, Inspect.** Press **Inspect unaccounted videos**. Every file is
+   fully decoded to see whether it plays. This runs on the server; you can
+   leave the page. **Recovery → Jobs** shows progress, and several channels
+   wait in a queue.
+4. **Step 3, Review.** Videos are sorted into **Likely usable** and **Needs
+   closer review**. **Preview** a video, give it a name under **Name this
+   video** if you know it, and **Approve** the ones you want. **Prepare
+   likely usable** builds a plan to publish all the clean ones in one go.
+5. **Step 4, Organize.** Review the plan and publish. TubeSorter creates
+   `Your Channel Name [Recovered]/` in the library with a link per video.
+
+A named video's link is called `2025-06-17 - Title [videoID].mp4`; an unnamed
+one keeps the bare `videoID.mp4`. You can name videos, and rename the channel,
+before or after publishing. The original downloads stay where they are.
+
+### Find lost names in the Wayback Machine
+
+Inside a channel investigation there is a **Names from Wayback** strip under
+the step numbers. The Internet Archive keeps old copies of YouTube pages, and
+those copies still list video titles next to their IDs.
+
+1. Press **Look up names**. The lookup runs in the background and takes a few
+   minutes, because Wayback is slow. You can leave the page.
+2. On step 1, the names the channel had over the years appear as buttons.
+   Click one to use it as the channel name.
+3. On step 3, each video with a suggestion shows it with **Use this name**.
+4. **Use all names** on the strip fills in every video that has no name yet.
+
+Good to know:
+
+- Names are suggestions. Nothing is renamed until you accept. A name you
+  already typed is never overwritten.
+- A date is filled in only when it is known to the day. Otherwise you see a
+  hint such as "around June 2025".
+- A channel page lists only its newest dozen videos, so the lookup reads
+  copies from different years. Older videos may still have no name to find.
+- If Wayback is offline the lookup says so. Press **Look again** later; it
+  continues where it stopped and does not re-read what it already has.
+
+### Salvage a damaged file
+
+**Recovery → Salvage a file** tries to get a playable copy out of a damaged
+file. The original is never changed; the result is written as a separate
+file.
+
+1. Paste the file's path (or arrive here from **More → Salvage this file**)
+   and press **Inspect file**.
+2. Read the diagnosis. If TubeSorter finds another copy of the same video ID,
+   compare and preview it first: a complete copy beats a salvaged one.
+3. Choose **Remux packets** (keeps what is readable as it is) or **Recover
+   media** (re-encodes what still plays).
+
+Salvage keeps what can still be read. It cannot recreate missing video.
+
+### Clean up leftovers
+
+**Recovery → Clean up** shows what else the scan found:
+
+| View | What is in it |
+|---|---|
+| **Only copies** | Real files sitting in the library folders whose download is gone. **Rescue** stages the file for TubeArchivist to import again. |
+| **Duplicates** | Real files in the library folders that still have their download. These can be deleted. |
+| **Marked lost** | Downloads whose details could no longer be fetched from YouTube. **More → Force import** stages the file with the little that is known. |
+| **By channel** | One indexed channel, to remove single videos. |
+
+Deleting here is permanent; there is no recycle bin. Files in the downloads
+can only be deleted while **Destruct mode** is switched on. Try any delete on
+one unimportant video first.
+
+## Maintenance
+
+| Sub-tab | What it is for |
+|---|---|
+| **Tasks** | **Repair symlinks**, **Remove empty folders**, and **Check links** (counts links whose file is gone; changes nothing). |
+| **Channel names** | Channels that were renamed on YouTube, or that share a name. A renamed channel keeps its folder until you press **Use new name**. |
+| **Hidden channels** | Channels listed here are linked under `hidden/` instead of `target/`, to keep them out of a shared library. Takes effect on the next scan. |
+| **Transcode** | Converts videos that are not H.264/AAC so they play everywhere. This **replaces the download in place** and cannot be undone. |
+| **Activity log** | The full live log. |
+
+## Alerts
+
+Set `SOURCE_HEALTH_WEBHOOK_URL` to receive alerts outside the app. The
+default format works with Discord, Slack and Gotify; set
+`SOURCE_HEALTH_WEBHOOK_FORMAT=ntfy` for an ntfy topic. **Send test alert**
+under **Health → Files → Re-download and alerts** checks the setup.
+
+You are told about: a video that will not play, a storage problem, the
+result of a re-download, a channel confirmed gone, a labelled channel that is
+back, and a folder that was labelled automatically. Alerts never contain file
+paths.
+
+## What TubeSorter will and will not touch
+
+| Action | Downloads (TubeArchivist's files) | Library folders (links) |
+|---|---|---|
+| Scan, check, inspect, preview, Wayback lookup | Never changed | Links created or repaired by a scan |
+| Folder label, channel rename, video name | Never changed | Folder or link renamed |
+| Rebuild a channel, salvage | Never changed | New links, or a separate salvaged file |
+| Re-download | Replaced **by TubeArchivist**, with a verified copy kept until the new file checks out | Unchanged |
+| Transcode | **Replaced in place**, no undo | Unchanged |
+| Delete in Recovery | **Deleted** when Destruct mode is on | Deleted |
+
+Before any large clean-up or an upgrade, back up the `data/` folder. It
+holds the database with your settings, history and sign-in.

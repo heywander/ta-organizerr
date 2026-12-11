@@ -8,6 +8,81 @@ The app includes a Flask API, an Astro/Svelte web interface, SQLite state, first
 admin setup, scheduled scans, maintenance tools, recovery tools, hidden-channel
 management, and optional FFmpeg transcoding.
 
+**New here?** Follow the [Quick start](#quick-start) below, then read the
+[user guide](docs/USER_GUIDE.md) for how to use each page.
+
+## Quick start
+
+You need Docker with Compose, a running TubeArchivist, and a TubeArchivist
+API token. Re-downloading damaged videos needs TubeArchivist 0.5.10 or newer
+and a token that belongs to an **admin** account.
+
+1. Get the files:
+
+   ```bash
+   git clone https://github.com/heywander/ta-organizerr.git
+   ```
+
+   ```bash
+   cd ta-organizerr
+   ```
+
+2. Create your settings file:
+
+   ```bash
+   cp .env.example .env
+   ```
+
+3. Edit `.env` and set at least these three:
+
+   ```env
+   API_URL=http://your-tubearchivist-host:8457/api
+   API_TOKEN=your_tubearchivist_api_token
+   HOST_SOURCE_BASE=/absolute/path/to/tubearchivist/media
+   ```
+
+   `HOST_SOURCE_BASE` is the folder on the host where TubeArchivist keeps its
+   downloads (the one containing the `UC...` channel folders).
+
+4. Start it:
+
+   ```bash
+   docker compose up -d --build
+   ```
+
+   A prebuilt image is also published as
+   `ghcr.io/heywander/ta-organizerr:latest`. To use it, replace `build: .`
+   in `docker-compose.yml` with `image: ghcr.io/heywander/ta-organizerr:latest`
+   and run `docker compose up -d`.
+
+5. Open `http://localhost:8002`, create the administrator account, sign in,
+   and press **Run full scan** on the Library page.
+
+Your organized library appears in `./target`. Point your media server there.
+The downloads themselves are never moved.
+
+The app only answers requests from the addresses in `ALLOWED_IPS`: by default
+this machine and common home-network ranges. See
+[Configuration](#configuration) if your network uses a different range or
+you put it behind a reverse proxy.
+
+## Using TubeSorter
+
+The [user guide](docs/USER_GUIDE.md) walks through each page and the common
+jobs:
+
+- [A video will not play](docs/USER_GUIDE.md#a-video-will-not-play): find
+  damaged downloads and have TubeArchivist fetch them again.
+- [A channel is gone from YouTube](docs/USER_GUIDE.md#a-channel-is-gone-from-youtube):
+  automatic checks, alerts, and `[Terminated]` / `[Deleted]` folder labels.
+- [Rebuild a channel whose names were lost](docs/USER_GUIDE.md#rebuild-a-channel-whose-names-were-lost),
+  including [finding lost names in the Wayback Machine](docs/USER_GUIDE.md#find-lost-names-in-the-wayback-machine).
+- [Salvage a damaged file](docs/USER_GUIDE.md#salvage-a-damaged-file).
+- [What TubeSorter will and will not touch](docs/USER_GUIDE.md#what-tubesorter-will-and-will-not-touch).
+
+The rest of this README is the reference: every setting, the folder layout,
+and the technical detail behind each feature.
+
 ## Features
 
 - Organizes videos by channel, publish date, and title.
