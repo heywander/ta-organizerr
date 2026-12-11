@@ -398,6 +398,13 @@ CREATE TABLE IF NOT EXISTS source_health_events (
 );
 CREATE INDEX IF NOT EXISTS idx_source_health_events_pending
     ON source_health_events(notified_at, event_id);
+CREATE TABLE IF NOT EXISTS channel_watch_state (
+    channel_id TEXT PRIMARY KEY,
+    announced TEXT,
+    announced_at TIMESTAMP,
+    label_attempted_at TIMESTAMP,
+    label_problem TEXT
+);
 """
 
 _MIGRATIONS = [

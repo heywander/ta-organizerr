@@ -47,16 +47,23 @@
     $: review = overview?.needs_review ?? 0;
     $: redownloading = overview?.redownloading ?? 0;
     $: storage = Boolean(overview?.storage_problem);
-    $: visible = bad + review + redownloading > 0 || storage;
+    $: channelsGone = overview?.channels_gone ?? 0;
+    $: channelsBack = overview?.channels_back ?? 0;
+    $: fileItems = bad + review + redownloading > 0 || storage;
+    $: visible = fileItems || channelsGone + channelsBack > 0;
     $: label = [
         storage ? "storage problem" : "",
         bad > 0 ? `${bad} will not play` : "",
         review > 0 ? `${review} to review` : "",
         redownloading > 0 ? `${redownloading} re-downloading` : "",
+        channelsGone > 0 ? `${channelsGone} ${channelsGone === 1 ? "channel" : "channels"} gone` : "",
+        channelsBack > 0 ? `${channelsBack} ${channelsBack === 1 ? "channel" : "channels"} back` : "",
     ]
         .filter(Boolean)
         .join(" · ");
-    $: calm = !storage && bad + review === 0;
+    $: calm = !storage && bad + review + channelsGone + channelsBack === 0;
+    // With nothing wrong on the file side, go straight to the channels.
+    $: target = fileItems ? "/health" : "/health/availability";
 
     onMount(() => {
         void load();
@@ -78,9 +85,9 @@
     <a
         class="health-indicator"
         class:health-indicator--calm={calm}
-        href="/health"
-        aria-label={`Source health: ${label}. Open the Health page.`}
-        title={`Source health: ${label}.`}
+        href={target}
+        aria-label={`Health: ${label}. Open the Health page.`}
+        title={`Health: ${label}.`}
     >
         {#if calm}
             <i class="bi bi-arrow-repeat spin" aria-hidden="true"></i>

@@ -2196,6 +2196,7 @@ def _gone_eligibility_from_rows(
     *,
     requested_channel_id: str | None = None,
     designation: str | None = None,
+    now: datetime | None = None,
 ) -> dict[str, Any]:
     """Eligibility for the given folder designation, or the applicable one."""
     if designation is None:
@@ -2208,6 +2209,7 @@ def _gone_eligibility_from_rows(
         current_state,
         current_reason_code,
         rows,
+        now=now,
         requested_channel_id=requested_channel_id,
         explicit_state=explicit_state,
     )

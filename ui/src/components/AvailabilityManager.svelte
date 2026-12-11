@@ -134,13 +134,22 @@
         expiresAt: string;
         minimumSeparationOverridden: boolean;
         confirmationPhrase: string;
-        designation: "terminated" | "deleted";
+        designation: "terminated" | "deleted" | "none";
+    };
+
+    type WatchSettings = {
+        enabled: boolean;
+        recheck_days: number;
+        auto_label: boolean;
+        auto_label_daily_limit: number;
     };
 
     // Words for the two folder labels. Everything else about them is shared.
     const LABELS = {
         terminated: { marker: "[Terminated]", word: "terminated", noun: "termination", verb: "TERMINATE" },
         deleted: { marker: "[Deleted]", word: "deleted", noun: "deletion", verb: "MARK DELETED" },
+        // A plan that takes a confirmed label off again.
+        none: { marker: "label removal", word: "unlabelled", noun: "label removal", verb: "REMOVE LABEL" },
     };
 
     const channelStates = [
@@ -203,6 +212,8 @@
     let jobPollTimer: ReturnType<typeof setTimeout> | null = null;
 
     let designationPlan: DesignationPlan | null = null;
+    let watch: WatchSettings | null = null;
+    let savingWatch = false;
     let planningDesignation = false;
     let applyingDesignation = false;
     let designationError = "";
@@ -585,7 +596,10 @@
             minimumSeparationOverridden:
                 plan?.minimum_separation_overridden === true,
             confirmationPhrase: textValue(plan?.confirmation),
-            designation: plan?.designation === "deleted" ? "deleted" : "terminated",
+            designation:
+                plan?.designation === "deleted" || plan?.designation === "none"
+                    ? plan.designation
+                    : "terminated",
         };
     }
 
@@ -1017,10 +1031,56 @@
         }
     }
 
-    async function createDesignationPlan(overrideMinimumSeparation = false) {
+    async function loadWatch() {
+        try {
+            watch = await readResponse(await fetch("/api/availability/watch"));
+        } catch {
+            // The page works without this panel.
+        }
+    }
+
+    async function toggleAutoLabel(event: Event) {
+        const input = event.currentTarget as HTMLInputElement;
+        const wanted = input.checked;
+        if (
+            wanted &&
+            !confirm(
+                "Rename folders automatically?\n\n" +
+                    "When a channel is confirmed terminated or deleted (two matching answers " +
+                    "at least 24 hours apart), its library folder gets the [Terminated] or " +
+                    `[Deleted] label without asking, at most ${watch?.auto_label_daily_limit ?? 0} a day ` +
+                    "and only when the dry run has no blockers. A label can be " +
+                    "removed again from this page.",
+            )
+        ) {
+            input.checked = false;
+            return;
+        }
+        savingWatch = true;
+        try {
+            watch = await readResponse(
+                await fetch("/api/availability/watch", {
+                    method: "PUT",
+                    headers: { "Content-Type": "application/json" },
+                    body: JSON.stringify({ auto_label: wanted }),
+                }),
+            );
+            notify(
+                wanted ? "Automatic folder labelling is on." : "Automatic folder labelling is off.",
+                { tone: "success" },
+            );
+        } catch (error) {
+            input.checked = !wanted;
+            notify(errorMessage(error), { tone: "error" });
+        } finally {
+            savingWatch = false;
+        }
+    }
+
+    async function createDesignationPlan(overrideMinimumSeparation = false, remove = false) {
         if (!selectedChannelId || planningDesignation || applyingDesignation) return;
         const channelId = selectedChannelId;
-        const designation = selectedChannel?.labelKind ?? "terminated";
+        const designation = remove ? "none" : (selectedChannel?.labelKind ?? "terminated");
         const generation = ++designationGeneration;
         planningDesignation = true;
         designationPlan = null;
@@ -1079,7 +1139,9 @@
             notify(
                 textValue(
                     data?.message,
-                    `The ${LABELS[designation].marker} label was applied. The media contents were not rewritten.`,
+                    designation === "none"
+                        ? "The folder label was removed. The media contents were not rewritten."
+                        : `The ${LABELS[designation].marker} label was applied. The media contents were not rewritten.`,
                 ),
                 { tone: "success" },
             );
@@ -1229,6 +1291,7 @@
     }
 
     onMount(async () => {
+        void loadWatch();
         await loadChannels(false);
         if (selectedChannelId) {
             await Promise.all([loadVideos(), loadEvidence()]);
@@ -1288,6 +1351,52 @@
 
     {#if channelError}
         <div class="notice notice--error" role="alert">{channelError}</div>
+    {/if}
+
+    {#if watch}
+        <Collapsible
+            id="availability.watch"
+            title="Automatic checks and labels"
+            icon="bi-broadcast"
+            note={watch.enabled
+                ? `Follow-up checks on · automatic labelling ${watch.auto_label ? "on" : "off"}`
+                : "Turned off (CHANNEL_WATCH_ENABLED=false)"}
+        >
+            <div class="watch-settings">
+                <p>
+                    {#if watch.enabled}
+                        When a channel reads terminated or deleted, the second check runs by
+                        itself 24 hours later.
+                        {#if watch.recheck_days > 0}
+                            Every channel is also rechecked every {watch.recheck_days}
+                            {watch.recheck_days === 1 ? "day" : "days"}.
+                        {/if}
+                        An alert is sent when a channel is confirmed gone, and when a labelled
+                        channel answers again.
+                    {:else}
+                        Automatic checks are turned off. Channels are only checked when you
+                        press a button.
+                    {/if}
+                </p>
+                <label class="watch-switch">
+                    <input
+                        type="checkbox"
+                        checked={watch.auto_label}
+                        disabled={savingWatch || !watch.enabled}
+                        on:change={toggleAutoLabel}
+                    />
+                    <span>
+                        <strong>Rename confirmed folders automatically</strong>
+                        <small>
+                            Adds [Terminated] or [Deleted] without asking, at most
+                            {watch.auto_label_daily_limit} a day, only when the dry run has no
+                            blockers. Off, you get the alert and review the rename
+                            yourself. A channel without a library folder is never touched.
+                        </small>
+                    </span>
+                </label>
+            </div>
+        </Collapsible>
     {/if}
 
     <div class="availability-layout">
@@ -1578,6 +1687,10 @@
                                     <i class="bi bi-check-circle"></i>
                                     <span><strong>Label confirmed</strong>The channel folder is registered with the {selectedLabel.marker} marker.</span>
                                 </div>
+                                <button class="button" on:click={() => createDesignationPlan(false, true)} disabled={planningDesignation || applyingDesignation || jobRunning(activeJob)}>
+                                    <i class:spin={planningDesignation} class="bi bi-arrow-counterclockwise"></i>
+                                    {planningDesignation ? "Building dry run…" : "Remove this label"}
+                                </button>
                             {:else if selectedChannel.terminationCandidate}
                                 <div class="designation-state designation-state--candidate">
                                     <i class="bi bi-exclamation-diamond"></i>
@@ -1807,7 +1920,11 @@
                             <input bind:value={confirmation} autocomplete="off" spellcheck="false" aria-label="Typed confirmation" placeholder={confirmationPhrase} disabled={!designationPlan.canApply || designationPlan.blockers.length > 0} />
                             <button class="button-danger" on:click={applyDesignation} disabled={!mayApplyPlan || applyingDesignation}>
                                 <i class:spin={applyingDesignation} class="bi bi-folder-symlink"></i>
-                                {applyingDesignation ? "Applying label…" : `Apply ${planLabel.marker} label`}
+                                {applyingDesignation
+                                    ? "Applying…"
+                                    : designationPlan.designation === "none"
+                                      ? "Remove the label"
+                                      : `Apply ${planLabel.marker} label`}
                             </button>
                         </div>
                     {:else if planningDesignation}
@@ -2050,4 +2167,11 @@
     @media (prefers-reduced-motion: reduce) {
         .job-progress span { transition: none; }
     }
+    .watch-settings { display: grid; gap: 8px; padding: 10px; }
+    .watch-settings p { margin: 0; color: var(--text-muted); font-size: 11px; line-height: 1.5; }
+    .watch-switch { display: flex; align-items: flex-start; gap: 10px; cursor: pointer; }
+    .watch-switch input { width: 18px; height: 18px; flex: 0 0 auto; accent-color: var(--accent); }
+    .watch-switch span { display: grid; gap: 2px; min-width: 0; }
+    .watch-switch strong { color: var(--text); font-size: 12px; }
+    .watch-switch small { color: var(--text-muted); font-size: 11px; line-height: 1.45; }
 </style>

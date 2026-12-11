@@ -88,10 +88,45 @@ _SPECS: dict[str, dict[str, str]] = {
 }
 
 
+# Asking for the designation "none" plans the removal of a confirmed label:
+# the folder returns to its name without the marker. It goes through the same
+# dry run, typed confirmation and journalled rename, but needs no evidence.
+REMOVE = "none"
+_REMOVAL = {"verb": "REMOVE LABEL", "event": "channel_designation_removed"}
+
+
 def _spec(designation: object) -> dict[str, str]:
+    if designation == REMOVE:
+        return _REMOVAL
     if not isinstance(designation, str) or designation not in _SPECS:
         raise availability.AvailabilityError("Unknown channel designation")
     return _SPECS[designation]
+
+
+def _removal_blockers(
+    row: sqlite3.Row,
+    jobs: list[dict[str, str]],
+    *,
+    override_minimum_separation: bool,
+) -> list[dict[str, Any]]:
+    blockers: list[dict[str, Any]] = []
+    if row["designation"] not in _SPECS:
+        blockers.append({
+            "code": "not_designated",
+            "message": "This channel has no confirmed folder label to remove",
+        })
+    if override_minimum_separation:
+        blockers.append({
+            "code": "minimum_separation_override_unavailable",
+            "message": "Removing a label has no waiting period to bypass",
+        })
+    if jobs:
+        blockers.append({
+            "code": "active_jobs",
+            "message": "Wait for active availability or recovered-channel jobs",
+            "jobs": jobs,
+        })
+    return blockers
 
 
 def confirmation_phrase(
@@ -437,7 +472,8 @@ def _build_plan_details(
     actor: str | None = None,
 ) -> dict[str, Any]:
     channel_id = availability.validate_channel_id(channel_id)
-    spec = _spec(designation)
+    _spec(designation)
+    removing = designation == REMOVE
     if not isinstance(override_minimum_separation, bool):
         raise availability.AvailabilityError(
             "override_minimum_separation must be true or false"
@@ -450,24 +486,39 @@ def _build_plan_details(
     with get_db() as conn:
         row = _require_identity(conn, channel_id)
         source_component = _component(row, conn)
-        eligibility = _eligibility(conn, channel_id, designation)
         jobs = _active_jobs(conn, channel_id)
         owned_paths = _owned_paths(conn, channel_id)
         source_locations = _folder_locations(source_component)
-        destination_component = channel_designation.component_for_designation(
-            source_component, designation
-        )
+        if removing:
+            # The evidence is not consulted: taking a label off is the
+            # administrator's call, for instance when a channel came back.
+            eligibility = _eligibility(
+                conn, channel_id,
+                row["designation"] if row["designation"] in _SPECS else "terminated",
+            )
+            destination_component = channel_designation.component_without_designation(
+                source_component, row["designation"]
+            )
+            blockers = _removal_blockers(
+                row, jobs, override_minimum_separation=override_minimum_separation
+            )
+            other_marker = None
+        else:
+            eligibility = _eligibility(conn, channel_id, designation)
+            destination_component = channel_designation.component_for_designation(
+                source_component, designation
+            )
+            blockers = _base_blockers(
+                row,
+                eligibility,
+                jobs,
+                override_minimum_separation=override_minimum_separation,
+                designation=designation,
+            )
+            other_marker = channel_designation.other_designation_marker(
+                source_component, designation
+            )
         destination_locations = _folder_locations(destination_component)
-        blockers = _base_blockers(
-            row,
-            eligibility,
-            jobs,
-            override_minimum_separation=override_minimum_separation,
-            designation=designation,
-        )
-        other_marker = channel_designation.other_designation_marker(
-            source_component, designation
-        )
         if other_marker:
             # "Name [Terminated] [Deleted]" would say two different things.
             blockers.append({
@@ -552,6 +603,8 @@ def _build_plan_details(
         "schema": _PLAN_SCHEMA,
         "channel_id": channel_id,
         "designation": designation,
+        # What the registry must still say when the plan is applied.
+        "previous_designation": row["designation"],
         "revision": int(row["revision"]),
         "actual_storage_component": actual_storage_component,
         "source_component": source_component,
@@ -661,18 +714,27 @@ def _validate_precondition_conn(
 ) -> sqlite3.Row:
     payload = details["payload"]
     row = _require_identity(conn, payload["channel_id"])
+    removing = payload.get("designation") == REMOVE
     if (
         int(row["revision"]) != payload["revision"]
         or row["storage_component"] != payload["actual_storage_component"]
-        or row["designation"] != "none"
+        or row["designation"] != payload.get("previous_designation", "none")
+        or (not removing and row["designation"] != "none")
+        or (removing and row["designation"] not in _SPECS)
         or _component(row, conn) != payload["source_component"]
     ):
         raise availability.AvailabilityError(
             "Channel designation state changed; review a new plan", 409
         )
     designation = payload.get("designation", "terminated")
-    current_eligibility = _eligibility(conn, payload["channel_id"], designation)
-    if payload["override_minimum_separation"]:
+    current_eligibility = (
+        {"eligible": True}
+        if removing
+        else _eligibility(conn, payload["channel_id"], designation)
+    )
+    if removing:
+        pass
+    elif payload["override_minimum_separation"]:
         if not _minimum_separation_override_allowed(row, current_eligibility):
             raise availability.AvailabilityError(
                 "The 24-hour override evidence is no longer eligible", 409
@@ -897,18 +959,23 @@ def _commit_designation(
                 """
                 UPDATE channel_identities
                 SET storage_component = ?, designation = ?,
-                    designation_confirmed_at = CURRENT_TIMESTAMP,
-                    designation_confirmed_by = ?, revision = revision + 1,
+                    designation_confirmed_at = CASE
+                        WHEN ? = 'none' THEN NULL ELSE CURRENT_TIMESTAMP END,
+                    designation_confirmed_by = CASE WHEN ? = 'none' THEN NULL ELSE ? END,
+                    revision = revision + 1,
                     updated_at = CURRENT_TIMESTAMP
-                WHERE channel_id = ? AND revision = ? AND designation = 'none'
+                WHERE channel_id = ? AND revision = ? AND designation = ?
                   AND storage_component IS ?
                 """,
                 (
                     payload["destination_component"],
                     designation,
+                    designation,
+                    designation,
                     actor,
                     channel_id,
                     payload["revision"],
+                    payload.get("previous_designation", "none"),
                     payload["actual_storage_component"],
                 ),
             )
@@ -932,6 +999,8 @@ def _commit_designation(
                     _canonical_json({
                         "source_component": payload["source_component"],
                         "destination_component": payload["destination_component"],
+                        "previous_designation": payload.get("previous_designation", "none"),
+                        "removed_by": actor if designation == REMOVE else None,
                         "mode": payload["mode"],
                         "registry_revision": payload["revision"],
                         "minimum_separation_overridden": payload[
@@ -946,7 +1015,7 @@ def _commit_designation(
             conn.commit()
     except sqlite3.IntegrityError as exc:
         raise availability.AvailabilityError(
-            f"The {designation} channel component conflicts with another owner", 409
+            "The channel folder name conflicts with another owner", 409
         ) from exc
 
 
@@ -971,17 +1040,19 @@ def _database_state_for(
             (channel_id,),
         ).fetchone()
     case_component = case["target_component"] if case is not None else None
+    # Journals written before a second designation existed name none.
+    journal_designation = journal.get("designation", "terminated")
     if (
         row["storage_component"] == new_component
-        # Journals written before a second designation existed name none.
-        and row["designation"] == journal.get("designation", "terminated")
+        and row["designation"] == journal_designation
         and not old_paths
         and case_component in {None, new_component}
     ):
         return "new"
     if (
         resolved_component == old_component
-        and row["designation"] == "none"
+        # A removal starts from a labelled channel; a label from an unlabelled one.
+        and (row["designation"] in _SPECS) == (journal_designation == REMOVE)
         and int(row["revision"]) == int(journal["revision"])
         and case_component in {None, old_component}
     ):
@@ -1058,7 +1129,7 @@ def apply_designation(
         except channel_designation.ChannelDesignationError as exc:
             raise availability.AvailabilityError(str(exc), exc.status) from exc
         log(
-            f"🏷️ [AVAILABILITY] Confirmed future {designation} component for {channel_id}: "
+            f"🏷️ [AVAILABILITY] {'Removed the label; future component' if designation == REMOVE else f'Confirmed future {designation} component'} for {channel_id}: "
             f"{payload['destination_component']}"
             + (
                 f" (administrator {actor} bypassed the 24-hour separation)"
@@ -1119,7 +1190,7 @@ def apply_designation(
     except channel_designation.ChannelDesignationError as exc:
         raise availability.AvailabilityError(str(exc), exc.status) from exc
     log(
-        f"🏷️ [AVAILABILITY] Confirmed {designation} channel {channel_id}: "
+        f"🏷️ [AVAILABILITY] {'Removed the folder label from' if designation == REMOVE else f'Confirmed {designation}'} channel {channel_id}: "
         f"{result['old_path']} -> {result['new_path']}"
         + (
             " (filesystem compatibility rename)"

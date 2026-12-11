@@ -253,6 +253,102 @@ class AvailabilityDesignationTests(unittest.TestCase):
             again = availability_designation.build_designation_plan(CHANNEL_ID, designation)
             self.assertIn(code, {item["code"] for item in again["blockers"]})
 
+    def test_a_label_can_be_removed_and_the_folder_gets_its_name_back(self) -> None:
+        component = "Gone Channel"
+        self._deleted_identity(component=component)
+        source = self.target / component
+        source.mkdir()
+        link = source / f"{VIDEO_ID}.mp4"
+        raw_target = f"/archive/{VIDEO_ID}.mp4"
+        link.symlink_to(raw_target)
+        with db.get_db() as conn:
+            conn.execute(
+                "INSERT INTO videos (video_id, channel, channel_id, symlink, status) "
+                "VALUES (?, ?, ?, ?, 'linked')",
+                (VIDEO_ID, component, CHANNEL_ID, str(link)),
+            )
+            conn.commit()
+        # Nothing to remove yet.
+        early = availability_designation.build_designation_plan(CHANNEL_ID, "none")
+        self.assertIn("not_designated", {item["code"] for item in early["blockers"]})
+
+        plan = availability_designation.build_designation_plan(CHANNEL_ID, "deleted")
+        availability_designation.apply_designation(
+            CHANNEL_ID, plan["plan_token"], f"MARK DELETED {CHANNEL_ID}",
+            actor="tester", designation="deleted",
+        )
+        labelled = self.target / "Gone Channel [Deleted]"
+        self.assertTrue(labelled.is_dir())
+
+        removal = availability_designation.build_designation_plan(CHANNEL_ID, "none")
+        self.assertEqual(removal["mode"], "rename")
+        self.assertTrue(removal["safe_to_apply"], removal["blockers"])
+        self.assertEqual(removal["confirmation"], f"REMOVE LABEL {CHANNEL_ID}")
+        self.assertTrue(removal["destination_path"].endswith("/Gone Channel"))
+        with self.assertRaisesRegex(availability.AvailabilityError, "REMOVE LABEL"):
+            availability_designation.apply_designation(
+                CHANNEL_ID, removal["plan_token"], f"MARK DELETED {CHANNEL_ID}",
+                actor="tester", designation="none",
+            )
+        result = availability_designation.apply_designation(
+            CHANNEL_ID, removal["plan_token"], f"REMOVE LABEL {CHANNEL_ID}",
+            actor="tester", designation="none",
+        )
+
+        self.assertTrue(result["success"])
+        self.assertFalse(labelled.exists())
+        self.assertEqual(os.readlink(source / link.name), raw_target)
+        with db.get_db() as conn:
+            identity = conn.execute(
+                "SELECT designation, storage_component, designation_confirmed_at, "
+                "designation_confirmed_by FROM channel_identities WHERE channel_id = ?",
+                (CHANNEL_ID,),
+            ).fetchone()
+            events = [
+                row["event"] for row in conn.execute(
+                    "SELECT event FROM availability_designation_events "
+                    "WHERE channel_id = ? ORDER BY event_id",
+                    (CHANNEL_ID,),
+                )
+            ]
+            video = conn.execute(
+                "SELECT symlink FROM videos WHERE video_id = ?", (VIDEO_ID,)
+            ).fetchone()
+        self.assertEqual(
+            (identity["designation"], identity["storage_component"]),
+            ("none", "Gone Channel"),
+        )
+        self.assertIsNone(identity["designation_confirmed_at"])
+        self.assertIsNone(identity["designation_confirmed_by"])
+        self.assertEqual(
+            events, ["channel_designated_deleted", "channel_designation_removed"]
+        )
+        self.assertEqual(video["symlink"], str(source / link.name))
+        # The evidence has not changed, so the label can be applied again.
+        again = availability_designation.build_designation_plan(CHANNEL_ID, "deleted")
+        self.assertTrue(again["safe_to_apply"], again["blockers"])
+
+    def test_removing_the_label_of_a_recovered_channel_keeps_its_recovered_marker(self) -> None:
+        self._identity(component="The Oversphere [Recovered]")
+        plan = availability_designation.build_designation_plan(CHANNEL_ID)
+        self._apply(plan)
+        removal = availability_designation.build_designation_plan(CHANNEL_ID, "none")
+        self.assertEqual(removal["mode"], "metadata_only")
+        availability_designation.apply_designation(
+            CHANNEL_ID, removal["plan_token"], f"REMOVE LABEL {CHANNEL_ID}",
+            actor="tester", designation="none",
+        )
+        with db.get_db() as conn:
+            identity = conn.execute(
+                "SELECT designation, storage_component FROM channel_identities "
+                "WHERE channel_id = ?",
+                (CHANNEL_ID,),
+            ).fetchone()
+        self.assertEqual(
+            (identity["designation"], identity["storage_component"]),
+            ("none", "The Oversphere [Recovered]"),
+        )
+
     def test_each_label_needs_its_own_kind_of_evidence(self) -> None:
         self._deleted_identity()
         as_terminated = availability_designation.build_designation_plan(CHANNEL_ID, "terminated")

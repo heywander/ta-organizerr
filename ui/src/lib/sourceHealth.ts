@@ -53,6 +53,10 @@ export type SourceHealthOverview = {
     deep_checked: number;
     deep_running_video?: string | null;
     channel_check_queued: number;
+    /** Channels confirmed gone from YouTube that still await a label decision. */
+    channels_gone: number;
+    /** Labelled channels that answer again. */
+    channels_back: number;
     storage_problem: { message: string; since?: string } | null;
     sweep: {
         running: boolean;

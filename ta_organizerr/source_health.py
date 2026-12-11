@@ -94,6 +94,10 @@ _GONE_UNCHANGED_MINUTES = 10
 _MAX_STEP_ATTEMPTS = 3
 _SUSPECT_RECHECKS_PER_TICK = 5
 _NOTIFY_KINDS = {
+    "channel_gone",
+    "channel_back",
+    "channel_labelled",
+    "channel_label_blocked",
     "bad",
     "storage_problem",
     "redownload_completed",
@@ -2402,6 +2406,25 @@ def _event_line(kind: str, details: dict[str, Any]) -> str:
     title = details.get("title") or details.get("video_id") or "A source video"
     channel = f" ({details['channel']})" if details.get("channel") else ""
     reason = f": {details['reason']}" if details.get("reason") else ""
+    if kind.startswith("channel_"):
+        name = details.get("channel") or details.get("channel_id") or "A channel"
+        word = "deleted" if details.get("designation") == "deleted" else "terminated"
+        if kind == "channel_gone":
+            ending = (
+                "its folder will be labelled automatically"
+                if details.get("auto_label")
+                else "review the folder label under Health, Online availability"
+            )
+            return f"Channel gone from YouTube ({word}): {name}. Confirmed twice, a day apart; {ending}."
+        if kind == "channel_back":
+            return (
+                f"Channel is reachable again: {name}. Its folder is still labelled "
+                f"{word}; the label can be removed under Health, Online availability."
+            )
+        if kind == "channel_labelled":
+            return f"Folder labelled {word}: {name}"
+        if kind == "channel_label_blocked":
+            return f"Could not label the folder of {name} as {word}{reason}"
     if kind == "bad":
         return f"Will not play: {title}{channel}{reason}"
     if kind == "storage_problem":
@@ -2425,7 +2448,16 @@ def _build_message(events: list[tuple[str, dict[str, Any]]]) -> tuple[str, str]:
     if len(lines) > len(shown):
         shown.append(f"+{len(lines) - len(shown)} more")
     bad = sum(1 for kind, _details in events if kind == "bad")
-    if len(events) == 1:
+    channel_events = sum(1 for kind, _details in events if kind.startswith("channel_"))
+    if channel_events == len(events):
+        title = (
+            "TubeSorter: channel alert"
+            if len(events) == 1
+            else f"TubeSorter: {len(events)} channel updates"
+        )
+    elif channel_events:
+        title = f"TubeSorter: {len(events)} updates"
+    elif len(events) == 1:
         title = "TubeSorter: source video alert"
     elif bad == len(events):
         title = f"TubeSorter: {bad} source videos will not play"
@@ -2725,8 +2757,15 @@ def overview() -> dict[str, Any]:
         }
         deep_video = _deep_job["video_id"] if _deep_job is not None else None
     bad = states.get("bad", 0)
+    from . import channel_watch
+
+    channels = channel_watch.summary()
     return {
         "enabled": SOURCE_HEALTH_ENABLED,
+        # Channels confirmed gone that still await a label decision, and
+        # labelled channels that answer again.
+        "channels_gone": channels["channels_gone"],
+        "channels_back": channels["channels_back"],
         "attention": bad + needs_review + (1 if storage else 0),
         "bad": bad,
         "suspect": states.get("suspect", 0),
@@ -2780,6 +2819,14 @@ def set_auto_redownload(enabled: bool, actor: str | None) -> dict[str, Any]:
 # Coordinator
 # --------------------------------------------------------------------------
 
+def _channel_watch_tick(moment: datetime) -> None:
+    # Imported here: channel watch builds on the availability services, which
+    # this module does not otherwise need at import time.
+    from . import channel_watch
+
+    channel_watch.tick(moment)
+
+
 def tick(detect: bool = True, now: datetime | None = None) -> None:
     """Advance everything by one small step. Safe to call repeatedly."""
     moment = _utc(now)
@@ -2790,6 +2837,7 @@ def tick(detect: bool = True, now: datetime | None = None) -> None:
             ("recheck", lambda: _recheck_due_suspects(moment)),
             ("deep pass", lambda: _advance_deep(moment)),
             ("auto re-download", lambda: _auto_enqueue(moment)),
+            ("channel watch", lambda: _channel_watch_tick(moment)),
         ]
     stages.append(("alerts", lambda: _flush_notifications(moment)))
     for name, stage in stages:

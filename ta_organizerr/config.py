@@ -219,6 +219,15 @@ SOURCE_HEALTH_UNAVAILABLE_RETRY_DAYS = _positive_int(
 SOURCE_HEALTH_REDOWNLOAD_TIMEOUT_HOURS = _positive_int(
     "SOURCE_HEALTH_REDOWNLOAD_TIMEOUT_HOURS", 12
 )
+# Channel watch: run the second availability check 24 hours after a channel
+# reads terminated or deleted, slowly recheck every channel, and alert when a
+# channel is confirmed gone. Automatic folder labelling is a separate opt-in.
+CHANNEL_WATCH_ENABLED = _bool_env("CHANNEL_WATCH_ENABLED", True)
+CHANNEL_WATCH_RECHECK_DAYS = _nonnegative_int("CHANNEL_WATCH_RECHECK_DAYS", 7)
+CHANNEL_WATCH_AUTO_LABEL = _bool_env("CHANNEL_WATCH_AUTO_LABEL", False)
+CHANNEL_WATCH_AUTO_LABEL_DAILY_LIMIT = _nonnegative_int(
+    "CHANNEL_WATCH_AUTO_LABEL_DAILY_LIMIT", 5
+)
 # Optional outbound alert. The URL often carries a secret token, so it is
 # never logged and never returned by the API.
 SOURCE_HEALTH_WEBHOOK_URL = os.getenv("SOURCE_HEALTH_WEBHOOK_URL", "").strip()

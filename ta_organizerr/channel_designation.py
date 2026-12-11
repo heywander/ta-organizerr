@@ -143,6 +143,17 @@ def component_for_designation(
     return _validated_component(component, "designated component")
 
 
+def component_without_designation(component: str, designation: str | None) -> str:
+    """The folder name with a confirmed designation's marker taken off again."""
+    component = _validated_component(component)
+    suffix = DESIGNATION_SUFFIXES.get(str(designation))
+    if suffix and component.casefold().endswith(suffix.casefold()):
+        stripped = component[: -len(suffix)]
+        if stripped.strip():
+            return _validated_component(stripped, "undesignated component")
+    return component
+
+
 def other_designation_marker(component: str, designation: str) -> str | None:
     """The marker of a different designation that the folder name already ends with."""
     folded = component.casefold()
@@ -683,7 +694,14 @@ def build_designation_plan(
     """Build a revision-bound, complete dry run for a folder designation."""
 
     channel_id = _validated_channel_id(channel_id)
-    designation = _validated_designation(designation)
+    if designation == "none":
+        # Removing a label: the caller says which folder name to return to.
+        if not destination_component:
+            raise ChannelDesignationError(
+                "Removing a label needs the folder name to return to"
+            )
+    else:
+        designation = _validated_designation(designation)
     source_component = _validated_component(source_component, "source_component")
     destination_component = _validated_component(
         destination_component or component_for_designation(source_component, designation),

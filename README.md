@@ -147,6 +147,12 @@ SOURCE_HEALTH_AUTO_DAILY_LIMIT=5
 SOURCE_HEALTH_UNAVAILABLE_RETRY_DAYS=7
 SOURCE_HEALTH_REDOWNLOAD_TIMEOUT_HOURS=12
 SOURCE_HEALTH_WEBHOOK_URL=
+# Channel watch: automatic follow-up checks and alerts for channels that are
+# gone from YouTube. Folder labelling stays manual unless AUTO_LABEL is on.
+CHANNEL_WATCH_ENABLED=true
+CHANNEL_WATCH_RECHECK_DAYS=7
+CHANNEL_WATCH_AUTO_LABEL=false
+CHANNEL_WATCH_AUTO_LABEL_DAILY_LIMIT=5
 SOURCE_HEALTH_WEBHOOK_FORMAT=json
 ```
 
@@ -363,6 +369,29 @@ Addresses from earlier versions (`/reconciliation`, `/availability`,
   corroboration and is never stored. Jobs continue when the browser leaves the
   page; a server restart records an active job as interrupted, after which the
   administrator can start a fresh check.
+- **Channel watch** does the waiting for you. When a channel reads terminated
+  or deleted, the second check runs by itself once 24 hours have passed, and
+  again 12 hours later if that check came back unclear. Every channel is also
+  rechecked every `CHANNEL_WATCH_RECHECK_DAYS` days (0 turns that off), one
+  at a time and at most one every ten minutes; a rate-limit answer pauses all
+  automatic checks for six hours. When a channel is confirmed gone (two
+  matching answers a day apart) one alert is raised: a "channels gone" count
+  in the top bar and, when `SOURCE_HEALTH_WEBHOOK_URL` is set, a webhook
+  message. A labelled channel that answers again raises one "is back" alert.
+  Channel watch runs inside the source-health worker, so it needs
+  `SOURCE_HEALTH_ENABLED=true` and the scheduler.
+- **Automatic labelling** is off by default. Turn it on under **Health →
+  Online availability → Automatic checks and labels**, or with
+  `CHANNEL_WATCH_AUTO_LABEL=true`. A confirmed channel's folder then gets
+  `[Terminated]` or `[Deleted]`, whichever its evidence says, through the same
+  guarded plan as a manual rename, at most
+  `CHANNEL_WATCH_AUTO_LABEL_DAILY_LIMIT` a day and only when that plan has no
+  blockers. A channel with no library folder yet (for example one whose name
+  was lost and that has not been rebuilt) is never labelled automatically.
+- **Removing a label.** A labelled channel has a **Remove this label** button.
+  It builds the same kind of dry run, asks for `REMOVE LABEL <UCID>`, and
+  renames the folder back, keeping any `[Recovered]` marker. A label an
+  administrator removed is not put back automatically.
 - Advanced Recovery can preview an allowed archive file without changing it.
   Preview requests are authenticated, confined to configured media roots, and
   streamed with byte-range support. Watching the original still depends on the

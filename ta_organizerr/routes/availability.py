@@ -3,7 +3,7 @@ from __future__ import annotations
 
 from flask import Blueprint, jsonify, request, session
 
-from .. import availability, availability_designation, video_designation
+from .. import availability, availability_designation, channel_watch, video_designation
 from ..auth import requires_auth
 from ..config import YOUTUBE_API_KEY
 
@@ -57,6 +57,21 @@ def api_availability_channel_check(channel_id: str):
         raise availability.AvailabilityError("Channel check does not accept options")
     job = availability.start_channel_check(channel_id, actor=_actor(), background=True)
     return jsonify({"job": job}), 202
+
+
+@bp.get("/watch")
+@requires_auth
+def api_availability_watch():
+    return jsonify(channel_watch.get_settings())
+
+
+@bp.put("/watch")
+@requires_auth
+def api_availability_watch_update():
+    data = _optional_body()
+    if set(data) != {"auto_label"} or not isinstance(data["auto_label"], bool):
+        raise availability.AvailabilityError("auto_label must be true or false")
+    return jsonify(channel_watch.set_auto_label(data["auto_label"], _actor()))
 
 
 @bp.post("/channels/<channel_id>/designation/plan")
