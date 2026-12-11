@@ -1,9 +1,11 @@
 <script lang="ts">
-    import { createEventDispatcher } from "svelte";
+    import { createEventDispatcher, tick } from "svelte";
 
     export let caseId: string;
     export let item: Record<string, any>;
     export let disabled = false;
+    /** A name found in the Wayback Machine for this video, if any. */
+    export let suggestion: Record<string, any> | null = null;
 
     const dispatch = createEventDispatcher<{
         saved: { item: Record<string, unknown> };
@@ -105,6 +107,19 @@
         }
     }
 
+    // Offered only while the video has no name of its own.
+    $: offered = suggestion && suggestion.title && !stored(item.manual_title) ? suggestion : null;
+
+    async function useSuggestion() {
+        if (!offered || saving || disabled) return;
+        title = String(offered.title);
+        if (!published && offered.published) published = String(offered.published);
+        if (!sourceUrl.trim() && offered.source_url) sourceUrl = String(offered.source_url);
+        // Let the form notice it has changed before saving it.
+        await tick();
+        await save();
+    }
+
     function discard() {
         syncedKey = "";
         error = null;
@@ -112,6 +127,27 @@
     }
 </script>
 
+{#if offered}
+    <div class="video-suggestion">
+        <span class="video-suggestion__label">
+            <i class="bi bi-clock-history" aria-hidden="true"></i> Wayback
+        </span>
+        <span class="video-suggestion__title" title={offered.title}>{offered.title}</span>
+        <span class="video-suggestion__date">
+            {#if offered.published}
+                {offered.published}{offered.published_precision === "day" ? " (estimated)" : ""}
+            {:else if offered.published_hint}
+                {offered.published_hint}
+            {/if}
+        </span>
+        {#if offered.source_url}
+            <a href={offered.source_url} target="_blank" rel="noopener noreferrer" title="Open the archived page">source ↗</a>
+        {/if}
+        <button type="button" on:click={useSuggestion} disabled={disabled || saving}>
+            {saving ? "Saving…" : "Use this name"}
+        </button>
+    </div>
+{/if}
 <details class="video-details">
     <summary>
         <i class="bi bi-pencil-square" aria-hidden="true"></i>
@@ -182,6 +218,15 @@
 </details>
 
 <style>
+    .video-suggestion { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; margin: 6px 0 0; padding: 5px 8px; border: 1px dashed var(--rule, var(--line)); background: var(--frame, var(--page-deep)); font-size: 10px; }
+    .video-suggestion__label { display: inline-flex; align-items: center; gap: 4px; color: var(--muted, var(--text-muted)); font-weight: 700; text-transform: uppercase; letter-spacing: .04em; font-size: 9px; }
+    .video-suggestion__label i { color: var(--accent); }
+    .video-suggestion__title { min-width: 0; flex: 1 1 160px; color: var(--text); font-size: 11px; font-weight: 600; overflow-wrap: anywhere; }
+    .video-suggestion__date { color: var(--muted, var(--text-muted)); }
+    .video-suggestion a { color: var(--accent-strong, var(--accent)); }
+    .video-suggestion button { min-height: 26px; padding: 2px 8px; border: 1px solid var(--accent-strong, var(--accent)); border-radius: 0; background: var(--accent); color: var(--page-deep, #2b3329); cursor: pointer; font: inherit; font-size: 10px; font-weight: 700; }
+    .video-suggestion button:disabled { cursor: not-allowed; opacity: .55; }
+    @media (max-width: 640px) { .video-suggestion button { min-height: 44px; } }
     .video-details { margin: 6px 0; border: 1px solid var(--rule-dim, var(--line-soft)); background: var(--frame, var(--page-deep)); }
     .video-details summary { display: flex; align-items: center; gap: 6px; min-height: 30px; padding: 5px 8px; cursor: pointer; color: var(--text-secondary, var(--text-soft)); font-size: 10px; font-weight: 700; }
     .video-details summary:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }

@@ -398,6 +398,46 @@ CREATE TABLE IF NOT EXISTS source_health_events (
 );
 CREATE INDEX IF NOT EXISTS idx_source_health_events_pending
     ON source_health_events(notified_at, event_id);
+CREATE TABLE IF NOT EXISTS wayback_lookups (
+    channel_id TEXT PRIMARY KEY,
+    status TEXT NOT NULL,
+    phase TEXT,
+    current INTEGER NOT NULL DEFAULT 0,
+    total INTEGER NOT NULL DEFAULT 0,
+    captures_found INTEGER,
+    message TEXT,
+    error TEXT,
+    requested_by TEXT,
+    started_at TIMESTAMP,
+    completed_at TIMESTAMP
+);
+CREATE TABLE IF NOT EXISTS wayback_channel_names (
+    channel_id TEXT NOT NULL,
+    name TEXT NOT NULL,
+    first_seen TEXT NOT NULL,
+    last_seen TEXT NOT NULL,
+    source_url TEXT,
+    PRIMARY KEY (channel_id, name)
+);
+CREATE TABLE IF NOT EXISTS wayback_video_names (
+    channel_id TEXT NOT NULL,
+    video_id TEXT NOT NULL,
+    title TEXT NOT NULL,
+    published TEXT,
+    published_precision TEXT,
+    title_capture TEXT,
+    title_source_url TEXT,
+    date_source_url TEXT,
+    kind TEXT,
+    PRIMARY KEY (channel_id, video_id)
+);
+CREATE TABLE IF NOT EXISTS wayback_video_checks (
+    channel_id TEXT NOT NULL,
+    video_id TEXT NOT NULL,
+    checked_at TIMESTAMP,
+    found INTEGER NOT NULL DEFAULT 0,
+    PRIMARY KEY (channel_id, video_id)
+);
 CREATE TABLE IF NOT EXISTS channel_watch_state (
     channel_id TEXT PRIMARY KEY,
     announced TEXT,

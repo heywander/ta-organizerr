@@ -147,6 +147,10 @@ SOURCE_HEALTH_AUTO_DAILY_LIMIT=5
 SOURCE_HEALTH_UNAVAILABLE_RETRY_DAYS=7
 SOURCE_HEALTH_REDOWNLOAD_TIMEOUT_HOURS=12
 SOURCE_HEALTH_WEBHOOK_URL=
+# Wayback name lookup for recovered channels.
+WAYBACK_CHANNEL_CAPTURES=12
+WAYBACK_VIDEO_LOOKUP_LIMIT=200
+WAYBACK_REQUEST_PAUSE_SECONDS=1.5
 # Channel watch: automatic follow-up checks and alerts for channels that are
 # gone from YouTube. Folder labelling stays manual unless AUTO_LABEL is on.
 CHANNEL_WATCH_ENABLED=true
@@ -409,6 +413,23 @@ Addresses from earlier versions (`/reconciliation`, `/availability`,
   capture history. Each video review also links to that video's archived watch
   page. When captures exist they may help identify lost names or titles; copy a
   channel name into the form to use it. These are optional browser lookups.
+- **Names from Wayback.** A channel investigation can look up lost names in
+  the Internet Archive. **Look up names** runs in the background: it asks
+  Wayback which copies of the channel's page exist, reads up to
+  `WAYBACK_CHANNEL_CAPTURES` of them for video IDs, titles and ages, and then
+  looks for an archived page of each video in the download folder that still
+  has no name or no exact date (up to `WAYBACK_VIDEO_LOOKUP_LIMIT` per run;
+  run it again to continue). Results are stored, so a lookup is only needed
+  once. What it finds are suggestions: each video shows **Use this name**,
+  and **Use all names** fills in every video that has none, through the same
+  path as typing the name in. A name already entered is never overwritten. A
+  date is filled in only when it is known to the day; rougher ages
+  ("3 months ago") are shown as a hint. The names the channel itself had
+  over the years are offered when naming the recovered channel. Only
+  `web.archive.org` and `archive.org` are contacted, with nothing but the
+  channel ID and video IDs. Wayback is slow and sometimes offline; a failed
+  lookup can simply be started again. A channel page lists only its newest
+  videos, so older videos often have no name to find.
 - A recovered video can be given a title, an optional publication date, and the
   URL the name came from under **Name this video**, before or after it is
   published. The link is then named `[<date> - ]<title> [<video ID>]<suffix>`

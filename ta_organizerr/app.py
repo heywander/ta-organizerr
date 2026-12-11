@@ -155,6 +155,15 @@ def create_app(initialize_db: bool = True) -> Flask:
         except Exception as exc:  # noqa: BLE001 — never block startup on this
             log(f"⚠️ Could not tidy interrupted source re-downloads: {exc}")
 
+        # A Wayback lookup lives in a thread; one cut off by a restart is
+        # marked so, and keeps what it had found.
+        from . import wayback
+
+        try:
+            wayback.recover_interrupted()
+        except Exception as exc:  # noqa: BLE001 — never block startup on this
+            log(f"⚠️ Could not tidy interrupted Wayback lookups: {exc}")
+
     app.secret_key = get_or_create_secret_key(FLASK_SECRET_KEY_ENV)
     app.config.update(
         SESSION_COOKIE_HTTPONLY=True,
@@ -179,6 +188,7 @@ def create_app(initialize_db: bool = True) -> Flask:
     from .routes.pages import bp as pages_bp
     from .routes.recovery import bp as recovery_bp
     from .routes.recovered_channels import bp as recovered_channels_bp
+    from .routes.wayback import bp as wayback_bp
     from .routes.reconciliation import bp as reconciliation_bp
     from .routes.salvage import bp as salvage_bp
     from .routes.source_health import bp as source_health_bp
@@ -192,6 +202,7 @@ def create_app(initialize_db: bool = True) -> Flask:
     app.register_blueprint(transcode_bp)
     app.register_blueprint(recovery_bp)
     app.register_blueprint(recovered_channels_bp)
+    app.register_blueprint(wayback_bp)
     app.register_blueprint(reconciliation_bp)
     app.register_blueprint(salvage_bp)
     app.register_blueprint(source_health_bp)

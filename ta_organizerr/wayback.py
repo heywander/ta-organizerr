@@ -1,0 +1,899 @@
+"""Look up lost channel and video names in the Internet Archive's Wayback Machine.
+
+When TubeArchivist's metadata is gone, a recovered channel's videos are known
+only by their IDs. Archived copies of the channel's YouTube page still list
+video IDs next to their titles and ages, archived copies of single video
+pages give a title and an exact date, and the channel pages show the names
+the channel had over the years.
+
+A lookup runs in the background because Wayback is slow and at times offline:
+
+1. Ask Wayback's index which copies of the channel's pages exist.
+2. Read a handful of them (the stored copy, not the slow viewer) and collect
+   video IDs, titles, ages and channel names.
+3. For files in the channel's download folder that still have no name, or no
+   exact date, look for an archived copy of the video's own page.
+
+Everything found is stored as a **suggestion**. Nothing is renamed here; an
+administrator accepts a suggestion in the channel investigation, which goes
+through the ordinary "name this video" path.
+
+Only ``web.archive.org`` and ``archive.org`` are ever contacted, with nothing
+but a public channel or video ID in the request.
+"""
+from __future__ import annotations
+
+import gzip
+import json
+import re
+import sqlite3
+import threading
+import time
+import unicodedata
+from datetime import datetime, timedelta, timezone
+from typing import Any
+from urllib.parse import quote, urlsplit
+
+import requests
+
+from .config import (
+    WAYBACK_CHANNEL_CAPTURES,
+    WAYBACK_REQUEST_PAUSE_SECONDS,
+    WAYBACK_VIDEO_LOOKUP_LIMIT,
+)
+from .db import get_db
+from .logging_util import log
+from .utils import is_valid_youtube_id
+
+
+_CHANNEL_ID_RE = re.compile(r"^UC[A-Za-z0-9_-]{22}$")
+_ALLOWED_HOSTS = {"web.archive.org", "archive.org"}
+_USER_AGENT = "TubeSorter archive lookup"
+_CONNECT_TIMEOUT = 15
+_READ_TIMEOUT = 90
+_MAX_PAGE_BYTES = 16 * 1024 * 1024
+_INDEX_ATTEMPTS = 5
+_INDEX_BACKOFF_SECONDS = (5, 10, 20, 30)
+_MAX_TITLE_LENGTH = 200
+_MAX_CHANNEL_NAME_LENGTH = 120
+_ACTIVE = ("queued", "running")
+
+_lock = threading.RLock()
+_threads: dict[str, threading.Thread] = {}
+_cancel: set[str] = set()
+
+
+class WaybackError(RuntimeError):
+    def __init__(self, message: str, status: int = 400):
+        super().__init__(message)
+        self.status = status
+
+
+def validate_channel_id(value: object) -> str:
+    if not isinstance(value, str) or _CHANNEL_ID_RE.fullmatch(value) is None:
+        raise WaybackError("channel_id must be an exact 24-character UC channel ID")
+    return value
+
+
+def _now() -> str:
+    return datetime.now(timezone.utc).isoformat()
+
+
+# --------------------------------------------------------------------------
+# Fetching
+# --------------------------------------------------------------------------
+
+def _fetch(url: str) -> tuple[int, bytes]:
+    """GET one Wayback URL. Returns (status, body); never follows off-site."""
+    if urlsplit(url).hostname not in _ALLOWED_HOSTS:
+        raise WaybackError("Refusing to contact a host other than the Internet Archive")
+    try:
+        with requests.get(
+            url,
+            headers={"User-Agent": _USER_AGENT, "Accept-Encoding": "gzip"},
+            timeout=(_CONNECT_TIMEOUT, _READ_TIMEOUT),
+            stream=True,
+            allow_redirects=True,
+        ) as response:
+            if urlsplit(response.url).hostname not in _ALLOWED_HOSTS:
+                return 0, b""
+            chunks: list[bytes] = []
+            size = 0
+            for chunk in response.iter_content(65536):
+                size += len(chunk)
+                if size > _MAX_PAGE_BYTES:
+                    return 0, b""
+                chunks.append(chunk)
+            body = b"".join(chunks)
+            # A stored copy is sometimes handed over still compressed.
+            if body[:2] == b"\x1f\x8b":
+                try:
+                    body = gzip.decompress(body)
+                except (OSError, EOFError):
+                    return 0, b""
+                if len(body) > _MAX_PAGE_BYTES:
+                    return 0, b""
+            return response.status_code, body
+    except requests.RequestException:
+        return 0, b""
+
+
+def _pause() -> None:
+    if WAYBACK_REQUEST_PAUSE_SECONDS > 0:
+        time.sleep(WAYBACK_REQUEST_PAUSE_SECONDS)
+
+
+def stored_copy_url(timestamp: str, original: str) -> str:
+    """The archived bytes as stored, without Wayback's viewer around them."""
+    return f"https://web.archive.org/web/{timestamp}id_/{original}"
+
+
+def viewer_url(timestamp: str, original: str) -> str:
+    """The address a person opens to see the same copy."""
+    return f"https://web.archive.org/web/{timestamp}/{original}"
+
+
+def list_channel_captures(channel_id: str, *, cancelled=lambda: False) -> list[dict[str, str]]:
+    """Every archived copy of the channel's pages, oldest first.
+
+    The index is the slow and unreliable part of Wayback, so it is asked a
+    few times before giving up.
+    """
+    url = (
+        "https://web.archive.org/cdx/search/cdx"
+        f"?url={quote('youtube.com/channel/' + channel_id, safe='')}"
+        "&matchType=prefix&output=json&fl=timestamp,original,statuscode,mimetype"
+        "&collapse=digest&limit=1000"
+    )
+    for attempt in range(_INDEX_ATTEMPTS):
+        if cancelled():
+            return []
+        status, body = _fetch(url)
+        if status == 200:
+            try:
+                rows = json.loads(body.decode("utf-8", "replace") or "[]")
+            except ValueError:
+                rows = None
+            if isinstance(rows, list):
+                captures = []
+                for row in rows[1:]:
+                    if (
+                        isinstance(row, list)
+                        and len(row) >= 4
+                        and row[2] == "200"
+                        and str(row[3]).startswith("text/html")
+                        and re.fullmatch(r"\d{14}", str(row[0]))
+                        and channel_id in str(row[1])
+                    ):
+                        captures.append({"timestamp": row[0], "original": str(row[1])})
+                return sorted(captures, key=lambda item: item["timestamp"])
+        if attempt < _INDEX_ATTEMPTS - 1:
+            delay = _INDEX_BACKOFF_SECONDS[min(attempt, len(_INDEX_BACKOFF_SECONDS) - 1)]
+            if WAYBACK_REQUEST_PAUSE_SECONDS > 0:
+                time.sleep(delay)
+    raise WaybackError(
+        "Wayback's index did not answer. It is often offline for a while; try again later.",
+        503,
+    )
+
+
+def pick_captures(captures: list[dict[str, str]], limit: int) -> list[dict[str, str]]:
+    """Which copies to read: the Videos tab first, then newest, then a spread.
+
+    One copy per day is enough, and the newest copies of a channel usually
+    list the most videos; a few older ones are kept for videos that were
+    later removed and for earlier channel names.
+    """
+    by_day: dict[tuple[str, bool], dict[str, str]] = {}
+    for capture in captures:
+        videos_tab = "/videos" in capture["original"].split("?", 1)[0]
+        by_day[(capture["timestamp"][:8], videos_tab)] = capture
+    ordered = sorted(
+        by_day.values(),
+        key=lambda item: (
+            "/videos" in item["original"].split("?", 1)[0],
+            item["timestamp"],
+        ),
+        reverse=True,
+    )
+    if len(ordered) <= limit:
+        return sorted(ordered, key=lambda item: item["timestamp"], reverse=True)
+    newest = ordered[: max(1, (limit * 2) // 3)]
+    rest = ordered[len(newest):]
+    wanted = limit - len(newest)
+    step = len(rest) / wanted
+    spread = [rest[int(index * step)] for index in range(wanted)]
+    return newest + spread
+
+
+def find_video_capture(video_id: str) -> str | None:
+    """Timestamp of an archived copy of the video's own page, if there is one."""
+    url = (
+        "https://archive.org/wayback/available?url="
+        + quote(f"https://www.youtube.com/watch?v={video_id}", safe="")
+    )
+    status, body = _fetch(url)
+    if status != 200:
+        return None
+    try:
+        data = json.loads(body.decode("utf-8", "replace"))
+    except ValueError:
+        return None
+    closest = (data.get("archived_snapshots") or {}).get("closest") if isinstance(data, dict) else None
+    if not isinstance(closest, dict) or closest.get("status") != "200":
+        return None
+    timestamp = str(closest.get("timestamp") or "")
+    return timestamp if re.fullmatch(r"\d{14}", timestamp) else None
+
+
+# --------------------------------------------------------------------------
+# Reading archived pages
+# --------------------------------------------------------------------------
+
+def _clean(value: object, limit: int) -> str | None:
+    if not isinstance(value, str):
+        return None
+    text = " ".join(unicodedata.normalize("NFC", value).split())
+    text = "".join(ch for ch in text if ord(ch) >= 32 and ord(ch) != 127)
+    return text[:limit].strip() or None
+
+
+def _text(node: object) -> str | None:
+    """YouTube writes text as {"simpleText": ..} or {"runs": [{"text": ..}]}."""
+    if isinstance(node, str):
+        return node
+    if isinstance(node, dict):
+        if isinstance(node.get("simpleText"), str):
+            return node["simpleText"]
+        if isinstance(node.get("content"), str):
+            return node["content"]
+        runs = node.get("runs")
+        if isinstance(runs, list):
+            return "".join(str(run.get("text", "")) for run in runs if isinstance(run, dict))
+    return None
+
+
+def _embedded_json(html: str, name: str) -> dict[str, Any] | None:
+    """A JSON object a YouTube page assigns to ``name`` in a script.
+
+    Seen as ``var name = {...};`` and ``window["name"] = {...};``. The object
+    is decoded where it starts, so nothing depends on how the script ends.
+    """
+    pattern = rf'(?:var\s+{re.escape(name)}|window\["{re.escape(name)}"\]|\b{re.escape(name)})\s*=\s*'
+    decoder = json.JSONDecoder()
+    for match in re.finditer(pattern, html):
+        start = match.end()
+        if html[start:start + 1] != "{":
+            continue
+        try:
+            value, _end = decoder.raw_decode(html, start)
+        except ValueError:
+            continue
+        if isinstance(value, dict):
+            return value
+    return None
+
+
+def _walk(node: object):
+    """Every object in the tree, in the order the page lists them."""
+    stack = [node]
+    while stack:
+        current = stack.pop()
+        if isinstance(current, dict):
+            yield current
+            stack.extend(reversed(list(current.values())))
+        elif isinstance(current, list):
+            stack.extend(reversed(current))
+
+
+def parse_channel_page(html: str, channel_id: str) -> dict[str, Any]:
+    """Video IDs with titles and ages, and the channel's name, from one copy.
+
+    Returns ``{"channel_name", "videos": [{"video_id", "title", "age"}],
+    "other_channel"}``. ``other_channel`` is true when the page says it
+    belongs to a different channel ID, in which case nothing in it is used.
+    """
+    result: dict[str, Any] = {"channel_name": None, "videos": [], "other_channel": False}
+    data = _embedded_json(html, "ytInitialData")
+    seen: set[str] = set()
+    if data is not None:
+        meta = (data.get("metadata") or {}).get("channelMetadataRenderer")
+        if isinstance(meta, dict):
+            external = meta.get("externalId")
+            if isinstance(external, str) and external and external != channel_id:
+                result["other_channel"] = True
+                return result
+            result["channel_name"] = _clean(meta.get("title"), _MAX_CHANNEL_NAME_LENGTH)
+        for node in _walk(data):
+            video_id = node.get("videoId")
+            if not isinstance(video_id, str) or not is_valid_youtube_id(video_id):
+                continue
+            title = _clean(_text(node.get("title")) or _text(node.get("headline")), _MAX_TITLE_LENGTH)
+            if not title or video_id in seen:
+                continue
+            seen.add(video_id)
+            result["videos"].append({
+                "video_id": video_id,
+                "title": title,
+                "age": _clean(_text(node.get("publishedTimeText")), 60),
+            })
+    if not result["videos"]:
+        # Pages from before the embedded data block: plain links with titles.
+        for match in re.finditer(
+            r'<a\b[^>]*\btitle="([^"]{1,400})"[^>]*\bhref="[^"]*?/watch\?v=([A-Za-z0-9_-]{11})',
+            html,
+        ):
+            video_id = match.group(2)
+            title = _clean(_unescape(match.group(1)), _MAX_TITLE_LENGTH)
+            if title and video_id not in seen:
+                seen.add(video_id)
+                result["videos"].append({"video_id": video_id, "title": title, "age": None})
+    if result["channel_name"] is None:
+        match = re.search(r"<title>\s*(.*?)\s*-\s*YouTube\s*</title>", html, re.S)
+        if match:
+            result["channel_name"] = _clean(_unescape(match.group(1)), _MAX_CHANNEL_NAME_LENGTH)
+    return result
+
+
+def _unescape(value: str) -> str:
+    import html as html_module
+
+    return html_module.unescape(value)
+
+
+_AGE_RE = re.compile(
+    r"(\d+)\s+(second|minute|hour|day|week|month|year)s?\s+ago", re.IGNORECASE
+)
+# How sure the date is, best first. Only "exact" and "day" are offered as a
+# date; the others are shown as a hint.
+PRECISIONS = ("exact", "day", "week", "month", "year")
+
+
+def estimate_published(capture_timestamp: str, age: str | None) -> tuple[str | None, str | None]:
+    """Turn "3 days ago" on a copy taken on a known day into a date.
+
+    Returns (YYYY-MM-DD, precision). "2 weeks ago" can be up to a week off
+    and "3 months ago" up to a month, so the precision travels with it.
+    """
+    if not age:
+        return None, None
+    match = _AGE_RE.search(age)
+    if match is None:
+        return None, None
+    try:
+        captured = datetime.strptime(capture_timestamp[:8], "%Y%m%d")
+    except ValueError:
+        return None, None
+    count = int(match.group(1))
+    unit = match.group(2).lower()
+    if unit in {"second", "minute", "hour"}:
+        return captured.strftime("%Y-%m-%d"), "day"
+    days = {"day": 1, "week": 7, "month": 30, "year": 365}[unit] * count
+    if days > 365 * 40:
+        return None, None
+    return (captured - timedelta(days=days)).strftime("%Y-%m-%d"), unit
+
+
+_DATE_FORMATS = ("%b %d, %Y", "%B %d, %Y", "%d %b %Y", "%d %B %Y", "%Y-%m-%d")
+
+
+def _parse_date(value: object) -> str | None:
+    if not isinstance(value, str):
+        return None
+    text = value.strip()
+    iso = re.match(r"(\d{4}-\d{2}-\d{2})", text)
+    if iso:
+        candidate = iso.group(1)
+    else:
+        # "Premiered Jun 17, 2025", "Streamed live on Jun 17, 2025"
+        tail = re.search(r"([A-Za-z]{3,9}\.? \d{1,2}, \d{4}|\d{1,2} [A-Za-z]{3,9}\.? \d{4})\s*$", text)
+        if tail is None:
+            return None
+        candidate = tail.group(1).replace(".", "")
+    for fmt in _DATE_FORMATS:
+        try:
+            parsed = datetime.strptime(candidate, fmt)
+        except ValueError:
+            continue
+        if 2005 <= parsed.year <= datetime.now(timezone.utc).year + 1:
+            return parsed.strftime("%Y-%m-%d")
+    return None
+
+
+def parse_watch_page(html: str, video_id: str) -> dict[str, Any]:
+    """Title, exact date and owning channel from an archived video page."""
+    result: dict[str, Any] = {"title": None, "published": None, "channel_id": None}
+    player = _embedded_json(html, "ytInitialPlayerResponse")
+    if player is not None:
+        details = player.get("videoDetails")
+        if isinstance(details, dict) and details.get("videoId") == video_id:
+            result["title"] = _clean(details.get("title"), _MAX_TITLE_LENGTH)
+            if isinstance(details.get("channelId"), str):
+                result["channel_id"] = details["channelId"]
+        micro = (player.get("microformat") or {}).get("playerMicroformatRenderer")
+        if isinstance(micro, dict):
+            result["published"] = _parse_date(micro.get("publishDate")) or _parse_date(
+                micro.get("uploadDate")
+            )
+            if result["channel_id"] is None and isinstance(micro.get("externalChannelId"), str):
+                result["channel_id"] = micro["externalChannelId"]
+    data = _embedded_json(html, "ytInitialData")
+    if data is not None:
+        for node in _walk(data):
+            primary = node.get("videoPrimaryInfoRenderer")
+            if isinstance(primary, dict):
+                if result["title"] is None:
+                    result["title"] = _clean(_text(primary.get("title")), _MAX_TITLE_LENGTH)
+                if result["published"] is None:
+                    result["published"] = _parse_date(_text(primary.get("dateText")))
+            owner = node.get("videoOwnerRenderer")
+            if isinstance(owner, dict) and result["channel_id"] is None:
+                browse = (
+                    ((owner.get("navigationEndpoint") or {}).get("browseEndpoint") or {})
+                    .get("browseId")
+                )
+                if isinstance(browse, str) and _CHANNEL_ID_RE.fullmatch(browse):
+                    result["channel_id"] = browse
+    if result["title"] is None:
+        match = re.search(
+            r'<meta\s+(?:property="og:title"|name="title")\s+content="([^"]+)"', html
+        )
+        if match:
+            result["title"] = _clean(_unescape(match.group(1)), _MAX_TITLE_LENGTH)
+    if result["published"] is None:
+        match = re.search(r'itemprop="datePublished"\s+content="([^"]+)"', html)
+        if match:
+            result["published"] = _parse_date(match.group(1))
+    return result
+
+
+# --------------------------------------------------------------------------
+# Stored suggestions
+# --------------------------------------------------------------------------
+
+def _better(new_precision: str | None, old_precision: str | None) -> bool:
+    def rank(value: str | None) -> int:
+        return PRECISIONS.index(value) if value in PRECISIONS else len(PRECISIONS)
+
+    return rank(new_precision) < rank(old_precision)
+
+
+def _store_video(
+    conn: sqlite3.Connection,
+    channel_id: str,
+    video_id: str,
+    *,
+    title: str | None,
+    published: str | None,
+    precision: str | None,
+    timestamp: str,
+    original: str,
+    kind: str,
+) -> None:
+    row = conn.execute(
+        "SELECT * FROM wayback_video_names WHERE channel_id = ? AND video_id = ?",
+        (channel_id, video_id),
+    ).fetchone()
+    source = viewer_url(timestamp, original)
+    if row is None:
+        if title is None:
+            return
+        conn.execute(
+            "INSERT INTO wayback_video_names (channel_id, video_id, title, published, "
+            "published_precision, title_capture, title_source_url, date_source_url, kind) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            (
+                channel_id, video_id, title, published, precision, timestamp, source,
+                source if published else None, kind,
+            ),
+        )
+        return
+    # The newest copy's wording wins for the title; the surest date wins.
+    if title is not None and timestamp >= (row["title_capture"] or ""):
+        conn.execute(
+            "UPDATE wayback_video_names SET title = ?, title_capture = ?, "
+            "title_source_url = ?, kind = ? WHERE channel_id = ? AND video_id = ?",
+            (title, timestamp, source, kind, channel_id, video_id),
+        )
+    if published and (
+        row["published"] is None or _better(precision, row["published_precision"])
+    ):
+        conn.execute(
+            "UPDATE wayback_video_names SET published = ?, published_precision = ?, "
+            "date_source_url = ? WHERE channel_id = ? AND video_id = ?",
+            (published, precision, source, channel_id, video_id),
+        )
+
+
+def _store_channel_name(
+    conn: sqlite3.Connection, channel_id: str, name: str, timestamp: str, original: str
+) -> None:
+    row = conn.execute(
+        "SELECT first_seen, last_seen FROM wayback_channel_names "
+        "WHERE channel_id = ? AND name = ?",
+        (channel_id, name),
+    ).fetchone()
+    if row is None:
+        conn.execute(
+            "INSERT INTO wayback_channel_names (channel_id, name, first_seen, last_seen, "
+            "source_url) VALUES (?, ?, ?, ?, ?)",
+            (channel_id, name, timestamp, timestamp, viewer_url(timestamp, original)),
+        )
+        return
+    conn.execute(
+        "UPDATE wayback_channel_names SET first_seen = ?, last_seen = ? "
+        "WHERE channel_id = ? AND name = ?",
+        (min(row["first_seen"], timestamp), max(row["last_seen"], timestamp), channel_id, name),
+    )
+
+
+def _set_status(channel_id: str, **fields: Any) -> None:
+    with get_db() as conn:
+        conn.execute(
+            "INSERT OR IGNORE INTO wayback_lookups (channel_id, status) VALUES (?, 'queued')",
+            (channel_id,),
+        )
+        assignments = ", ".join(f"{name} = ?" for name in fields)
+        conn.execute(
+            f"UPDATE wayback_lookups SET {assignments} WHERE channel_id = ?",
+            (*fields.values(), channel_id),
+        )
+        conn.commit()
+
+
+def _held_video_ids(channel_id: str) -> list[str]:
+    """IDs of the files in this channel's download folder that need a name."""
+    from . import recovered_channels
+
+    try:
+        found = recovered_channels._discover_channel(channel_id)
+    except Exception:  # noqa: BLE001 — a missing folder just means no second pass
+        return []
+    return sorted({item["video_id"] for item in found if is_valid_youtube_id(item.get("video_id"))})
+
+
+# --------------------------------------------------------------------------
+# The lookup
+# --------------------------------------------------------------------------
+
+def run_lookup(channel_id: str) -> None:
+    """Do one whole lookup. Runs in its own thread; safe to call directly in tests."""
+    channel_id = validate_channel_id(channel_id)
+    cancelled = lambda: channel_id in _cancel  # noqa: E731
+    _set_status(
+        channel_id, status="running", phase="index", current=0, total=0, error=None,
+        message="Asking Wayback which copies of this channel exist",
+        started_at=_now(), completed_at=None,
+    )
+    try:
+        captures = list_channel_captures(channel_id, cancelled=cancelled)
+        chosen = pick_captures(captures, WAYBACK_CHANNEL_CAPTURES)
+        _set_status(
+            channel_id, phase="channel_pages", total=len(chosen), captures_found=len(captures),
+            message=f"Reading {len(chosen)} of {len(captures)} archived channel pages",
+        )
+        for index, capture in enumerate(chosen, start=1):
+            if cancelled():
+                break
+            status, body = _fetch(stored_copy_url(capture["timestamp"], capture["original"]))
+            if status == 200 and body:
+                page = parse_channel_page(body.decode("utf-8", "replace"), channel_id)
+                if not page["other_channel"]:
+                    with get_db() as conn:
+                        if page["channel_name"]:
+                            _store_channel_name(
+                                conn, channel_id, page["channel_name"],
+                                capture["timestamp"], capture["original"],
+                            )
+                        for video in page["videos"]:
+                            published, precision = estimate_published(
+                                capture["timestamp"], video["age"]
+                            )
+                            _store_video(
+                                conn, channel_id, video["video_id"], title=video["title"],
+                                published=published, precision=precision,
+                                timestamp=capture["timestamp"], original=capture["original"],
+                                kind="channel_page",
+                            )
+                        conn.commit()
+            _set_status(channel_id, current=index)
+            _pause()
+
+        # Second pass: the files we actually hold that still lack a name or
+        # a sure date. Unnamed ones first.
+        held = _held_video_ids(channel_id)
+        with get_db() as conn:
+            known = {
+                row["video_id"]: row
+                for row in conn.execute(
+                    "SELECT video_id, published_precision "
+                    "FROM wayback_video_names WHERE channel_id = ?",
+                    (channel_id,),
+                )
+            }
+            checked = {
+                row["video_id"]
+                for row in conn.execute(
+                    "SELECT video_id FROM wayback_video_checks WHERE channel_id = ?",
+                    (channel_id,),
+                )
+            }
+        unnamed = [vid for vid in held if vid not in known and vid not in checked]
+        undated = [
+            vid for vid in held
+            if vid in known and vid not in checked
+            and known[vid]["published_precision"] not in {"exact", "day"}
+        ]
+        todo = (unnamed + undated)[: max(0, WAYBACK_VIDEO_LOOKUP_LIMIT)]
+        remaining = len(unnamed) + len(undated) - len(todo)
+        _set_status(
+            channel_id, phase="video_pages", current=0, total=len(todo),
+            message=f"Looking for archived pages of {len(todo)} videos",
+        )
+        for index, video_id in enumerate(todo, start=1):
+            if cancelled():
+                break
+            timestamp = find_video_capture(video_id)
+            original = f"https://www.youtube.com/watch?v={video_id}"
+            if timestamp:
+                _pause()
+                status, body = _fetch(stored_copy_url(timestamp, original))
+                if status == 200 and body:
+                    page = parse_watch_page(body.decode("utf-8", "replace"), video_id)
+                    # A page that names another channel is not this video's.
+                    if page["channel_id"] in (None, channel_id):
+                        with get_db() as conn:
+                            _store_video(
+                                conn, channel_id, video_id, title=page["title"],
+                                published=page["published"],
+                                precision="exact" if page["published"] else None,
+                                timestamp=timestamp, original=original, kind="video_page",
+                            )
+                            conn.commit()
+            with get_db() as conn:
+                conn.execute(
+                    "INSERT OR REPLACE INTO wayback_video_checks (channel_id, video_id, "
+                    "checked_at, found) VALUES (?, ?, ?, ?)",
+                    (channel_id, video_id, _now(), 1 if timestamp else 0),
+                )
+                conn.commit()
+            _set_status(channel_id, current=index)
+            _pause()
+
+        if cancelled():
+            _set_status(
+                channel_id, status="cancelled", completed_at=_now(),
+                message="Stopped. What was found so far is kept.",
+            )
+            return
+        with get_db() as conn:
+            names = conn.execute(
+                "SELECT COUNT(*) FROM wayback_video_names WHERE channel_id = ?", (channel_id,)
+            ).fetchone()[0]
+        tail = (
+            f" {remaining} more videos can be looked up by running it again."
+            if remaining > 0 else ""
+        )
+        _set_status(
+            channel_id, status="completed", completed_at=_now(),
+            message=f"Found names for {names} videos in {len(captures)} archived copies.{tail}",
+        )
+        log(f"🕰️ [WAYBACK] {channel_id}: {names} video names from {len(captures)} archived copies.")
+    except WaybackError as exc:
+        _set_status(channel_id, status="failed", completed_at=_now(), error=str(exc))
+        log(f"⚠️ [WAYBACK] Lookup for {channel_id} failed: {exc}")
+    except Exception as exc:  # noqa: BLE001 — the thread must record its end
+        _set_status(
+            channel_id, status="failed", completed_at=_now(),
+            error=f"The lookup stopped unexpectedly ({exc.__class__.__name__}).",
+        )
+        log(f"⚠️ [WAYBACK] Lookup for {channel_id} crashed: {exc}")
+    finally:
+        with _lock:
+            _cancel.discard(channel_id)
+            _threads.pop(channel_id, None)
+
+
+def start_lookup(channel_id: str, actor: str | None = None, *, background: bool = True) -> dict[str, Any]:
+    channel_id = validate_channel_id(channel_id)
+    with _lock:
+        running = [name for name, thread in _threads.items() if thread.is_alive()]
+        if channel_id in running:
+            raise WaybackError("A Wayback lookup for this channel is already running", 409)
+        if running:
+            # Wayback is slow and shared; one channel at a time is plenty.
+            raise WaybackError(
+                "Another Wayback lookup is running. Start this one when it has finished.", 409
+            )
+        _cancel.discard(channel_id)
+        _set_status(
+            channel_id, status="queued", phase="index", current=0, total=0, error=None,
+            message="Starting", requested_by=str(actor or "")[:120] or None,
+            started_at=_now(), completed_at=None,
+        )
+        if background:
+            thread = threading.Thread(
+                target=run_lookup, args=(channel_id,), daemon=True, name=f"wayback-{channel_id}"
+            )
+            _threads[channel_id] = thread
+            thread.start()
+    if not background:
+        run_lookup(channel_id)
+    return get_lookup(channel_id)
+
+
+def cancel_lookup(channel_id: str) -> dict[str, Any]:
+    channel_id = validate_channel_id(channel_id)
+    with _lock:
+        thread = _threads.get(channel_id)
+        if thread is None or not thread.is_alive():
+            raise WaybackError("No Wayback lookup is running for this channel", 409)
+        _cancel.add(channel_id)
+    _set_status(channel_id, message="Stopping after the current page")
+    return get_lookup(channel_id)
+
+
+def recover_interrupted() -> int:
+    """A lookup cannot outlive the process; say so instead of showing 'running'."""
+    with get_db() as conn:
+        cursor = conn.execute(
+            "UPDATE wayback_lookups SET status = 'interrupted', completed_at = ?, "
+            "message = 'The app restarted during this lookup. What was found is kept; "
+            "run it again to continue.' WHERE status IN ('queued', 'running')",
+            (_now(),),
+        )
+        conn.commit()
+        return cursor.rowcount
+
+
+def _date_hint(published: str | None, precision: str | None) -> str | None:
+    if not published or precision in (None, "exact", "day"):
+        return None
+    year, month = published[:4], published[5:7]
+    if precision == "year":
+        return f"around {year}"
+    names = ["January", "February", "March", "April", "May", "June", "July", "August",
+             "September", "October", "November", "December"]
+    return f"around {names[int(month) - 1]} {year}"
+
+
+def _video_payload(row: sqlite3.Row) -> dict[str, Any]:
+    sure = row["published_precision"] in {"exact", "day"}
+    return {
+        "video_id": row["video_id"],
+        "title": row["title"],
+        # Only a date known to the day is offered for the link name.
+        "published": row["published"] if sure else None,
+        "published_hint": _date_hint(row["published"], row["published_precision"]),
+        "published_precision": row["published_precision"],
+        "source_url": row["title_source_url"],
+        "kind": row["kind"],
+    }
+
+
+def get_lookup(channel_id: str, case_id: str | None = None) -> dict[str, Any]:
+    """Lookup state and everything found for a channel.
+
+    With a case, also how many of its still-unnamed videos have a suggestion.
+    """
+    channel_id = validate_channel_id(channel_id)
+    with get_db() as conn:
+        ready = 0
+        if case_id:
+            ready = conn.execute(
+                """
+                SELECT COUNT(*) FROM recovered_channel_items AS i
+                JOIN recovered_channel_cases AS c ON c.case_id = i.case_id
+                JOIN wayback_video_names AS w
+                  ON w.channel_id = c.source_channel_id AND w.video_id = i.video_id
+                WHERE i.case_id = ? AND c.source_channel_id = ?
+                  AND (i.manual_title IS NULL OR i.manual_title = '')
+                """,
+                (case_id, channel_id),
+            ).fetchone()[0]
+        status = conn.execute(
+            "SELECT * FROM wayback_lookups WHERE channel_id = ?", (channel_id,)
+        ).fetchone()
+        names = conn.execute(
+            "SELECT name, first_seen, last_seen, source_url FROM wayback_channel_names "
+            "WHERE channel_id = ? ORDER BY last_seen DESC, name",
+            (channel_id,),
+        ).fetchall()
+        videos = conn.execute(
+            "SELECT * FROM wayback_video_names WHERE channel_id = ? ORDER BY video_id",
+            (channel_id,),
+        ).fetchall()
+    with _lock:
+        thread = _threads.get(channel_id)
+        alive = bool(thread is not None and thread.is_alive())
+    state = dict(status) if status is not None else {"status": "never", "channel_id": channel_id}
+    if state.get("status") in _ACTIVE and not alive and status is not None:
+        # Recorded as running by a process that is gone.
+        state["status"] = "interrupted"
+    return {
+        "channel_id": channel_id,
+        "status": state.get("status", "never"),
+        "active": alive,
+        "phase": state.get("phase"),
+        "current": state.get("current") or 0,
+        "total": state.get("total") or 0,
+        "captures_found": state.get("captures_found"),
+        "message": state.get("message"),
+        "error": state.get("error"),
+        "started_at": state.get("started_at"),
+        "completed_at": state.get("completed_at"),
+        "ready_for_case": int(ready),
+        "channel_names": [
+            {
+                "name": row["name"],
+                "first_seen": row["first_seen"][:4],
+                "last_seen": row["last_seen"][:4],
+                "source_url": row["source_url"],
+            }
+            for row in names
+        ],
+        "videos": {row["video_id"]: _video_payload(row) for row in videos},
+    }
+
+
+def apply_suggestions(
+    case_id: str, actor: str | None = None, item_ids: list[str] | None = None
+) -> dict[str, Any]:
+    """Accept the suggested name for videos of a case that have none yet.
+
+    Each one goes through the ordinary "name this video" path, so a published
+    link is renamed exactly as if the name had been typed in. A video that
+    already has a name is never overwritten.
+    """
+    from . import recovered_channels
+
+    with get_db() as conn:
+        case = conn.execute(
+            "SELECT source_channel_id FROM recovered_channel_cases WHERE case_id = ?",
+            (case_id,),
+        ).fetchone()
+        if case is None:
+            raise WaybackError("Recovered channel case not found", 404)
+        channel_id = case["source_channel_id"]
+        rows = conn.execute(
+            """
+            SELECT i.item_id, i.video_id, i.manual_published, w.title, w.published,
+                   w.published_precision, w.title_source_url
+            FROM recovered_channel_items AS i
+            JOIN wayback_video_names AS w
+              ON w.channel_id = ? AND w.video_id = i.video_id
+            WHERE i.case_id = ? AND (i.manual_title IS NULL OR i.manual_title = '')
+            ORDER BY i.video_id
+            """,
+            (channel_id, case_id),
+        ).fetchall()
+    if item_ids is not None:
+        wanted = {str(item) for item in item_ids}
+        rows = [row for row in rows if row["item_id"] in wanted]
+    applied: list[str] = []
+    failed: list[dict[str, str]] = []
+    for row in rows:
+        change: dict[str, Any] = {
+            "manual_title": row["title"],
+            "metadata_source_url": row["title_source_url"],
+        }
+        if not row["manual_published"] and row["published_precision"] in {"exact", "day"}:
+            change["manual_published"] = row["published"]
+        try:
+            recovered_channels.update_item_metadata(case_id, row["item_id"], change, actor=actor)
+            applied.append(row["item_id"])
+        except Exception as exc:  # noqa: BLE001 — one bad name must not stop the rest
+            failed.append({"item_id": row["item_id"], "video_id": row["video_id"], "error": str(exc)})
+    return {"applied": len(applied), "applied_item_ids": applied, "failed": failed}
+
+
+def reset_runtime_for_tests() -> None:
+    with _lock:
+        threads = list(_threads.values())
+        _cancel.update(_threads)
+    for thread in threads:
+        if thread.is_alive():
+            thread.join(timeout=5)
+    with _lock:
+        _threads.clear()
+        _cancel.clear()

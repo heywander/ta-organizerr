@@ -1,0 +1,250 @@
+<script lang="ts">
+    import { createEventDispatcher, onDestroy, onMount } from "svelte";
+    import { notify } from "../lib/notify";
+    import HelpNote from "./ui/HelpNote.svelte";
+
+    // Names from the Wayback Machine for one channel: start the lookup, show
+    // its progress, and hand what it found to the investigation around it.
+
+    export let channelId: string;
+    /** Set once the investigation exists; needed to accept names for videos. */
+    export let caseId = "";
+    /** Changes when a video is named, so the count of ready names is re-read. */
+    export let refreshKey: unknown = null;
+    /** Offer the channel names found (only useful while the name can be typed). */
+    export let offerChannelNames = false;
+    export let disabled = false;
+
+    type Suggestion = {
+        video_id: string;
+        title: string;
+        published: string | null;
+        published_hint: string | null;
+        published_precision: string | null;
+        source_url: string | null;
+        kind: string | null;
+    };
+    type Lookup = {
+        status: string;
+        active: boolean;
+        phase: string | null;
+        current: number;
+        total: number;
+        message: string | null;
+        error: string | null;
+        completed_at: string | null;
+        ready_for_case: number;
+        channel_names: { name: string; first_seen: string; last_seen: string; source_url: string | null }[];
+        videos: Record<string, Suggestion>;
+    };
+
+    const dispatch = createEventDispatcher<{
+        suggestions: Record<string, Suggestion>;
+        channelname: string;
+        applied: { applied: number };
+    }>();
+
+    let lookup: Lookup | null = null;
+    let busy = false;
+    let applying = false;
+    let timer: ReturnType<typeof setTimeout> | null = null;
+    let destroyed = false;
+
+    async function request(path: string, init?: RequestInit): Promise<any> {
+        const response = await fetch(`/api/recovery/wayback${path}`, init);
+        const body = await response.json().catch(() => ({}));
+        if (response.status === 401) {
+            window.location.href = "/login";
+            throw new Error("Your session expired.");
+        }
+        if (!response.ok) throw new Error(body.error || `Request failed with status ${response.status}`);
+        return body;
+    }
+
+    function accept(next: Lookup) {
+        lookup = next;
+        dispatch("suggestions", next.videos || {});
+        if (timer) clearTimeout(timer);
+        if (next.active && !destroyed) timer = setTimeout(load, 4000);
+    }
+
+    async function load() {
+        try {
+            accept(
+                await request(
+                    `/channels/${encodeURIComponent(channelId)}` +
+                        (caseId ? `?case=${encodeURIComponent(caseId)}` : ""),
+                ),
+            );
+        } catch {
+            // Keep what is shown; the next action reports a real problem.
+        }
+    }
+
+    async function start() {
+        busy = true;
+        try {
+            accept(await request(`/channels/${encodeURIComponent(channelId)}/lookup`, { method: "POST" }));
+        } catch (error) {
+            notify(error instanceof Error ? error.message : String(error), { tone: "error" });
+        } finally {
+            busy = false;
+        }
+    }
+
+    async function stop() {
+        busy = true;
+        try {
+            accept(await request(`/channels/${encodeURIComponent(channelId)}/cancel`, { method: "POST" }));
+        } catch (error) {
+            notify(error instanceof Error ? error.message : String(error), { tone: "error" });
+        } finally {
+            busy = false;
+        }
+    }
+
+    async function useAll() {
+        if (!caseId || applying || ready === 0) return;
+        if (
+            !confirm(
+                `Use the Wayback name for ${ready} ${ready === 1 ? "video" : "videos"}?\n\n` +
+                    "Only videos without a name are filled in. Links that are already " +
+                    "published are renamed to match. Original downloads are not changed, and " +
+                    "any name can be edited afterwards.",
+            )
+        )
+            return;
+        applying = true;
+        try {
+            const result = await request(`/cases/${encodeURIComponent(caseId)}/apply`, {
+                method: "POST",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify({}),
+            });
+            const failed = Array.isArray(result.failed) ? result.failed.length : 0;
+            notify(
+                `${result.applied} ${result.applied === 1 ? "name" : "names"} applied` +
+                    (failed ? `, ${failed} could not be applied: ${result.failed[0].error}` : "."),
+                { tone: failed ? "warning" : "success" },
+            );
+            dispatch("applied", { applied: result.applied });
+            await load();
+        } catch (error) {
+            notify(error instanceof Error ? error.message : String(error), { tone: "error" });
+        } finally {
+            applying = false;
+        }
+    }
+
+    $: found = lookup ? Object.keys(lookup.videos || {}).length : 0;
+    $: ready = caseId ? (lookup?.ready_for_case ?? 0) : 0;
+    // A name saved on one video, or a new investigation, changes the count.
+    let seenKey = "";
+    $: if (lookup && `${caseId}|${String(refreshKey)}` !== seenKey) {
+        seenKey = `${caseId}|${String(refreshKey)}`;
+        void load();
+    }
+    $: names = lookup?.channel_names ?? [];
+    $: progress =
+        lookup?.active && lookup.total > 0 ? `${lookup.current} of ${lookup.total}` : "";
+
+    onMount(load);
+    onDestroy(() => {
+        destroyed = true;
+        if (timer) clearTimeout(timer);
+    });
+</script>
+
+<section class="wayback" aria-label="Names from Wayback">
+    <div class="wayback__row">
+        <span class="wayback__title">
+            <i class="bi bi-clock-history" aria-hidden="true"></i>
+            Names from Wayback
+        </span>
+        <span class="wayback__status" aria-live="polite">
+            {#if !lookup}
+                Loading…
+            {:else if lookup.active}
+                <i class="bi bi-arrow-repeat spin" aria-hidden="true"></i>
+                {lookup.message || "Looking"}{progress ? ` · ${progress}` : ""}
+            {:else if lookup.status === "never"}
+                Not looked up yet.
+            {:else if lookup.status === "failed"}
+                <span class="wayback__error">{lookup.error || "The lookup failed."}</span>
+            {:else}
+                {lookup.message || `${found} video names found.`}
+            {/if}
+        </span>
+        <span class="wayback__actions">
+            {#if lookup?.active}
+                <button type="button" on:click={stop} disabled={busy}>Stop</button>
+            {:else}
+                <button type="button" on:click={start} disabled={busy || disabled || !lookup}>
+                    <i class="bi bi-search" aria-hidden="true"></i>
+                    {lookup && lookup.status !== "never" ? "Look again" : "Look up names"}
+                </button>
+            {/if}
+            {#if caseId && ready > 0}
+                <button type="button" class="wayback__primary" on:click={useAll} disabled={applying || disabled}>
+                    <i class="bi bi-check2-all" aria-hidden="true"></i>
+                    {applying ? "Applying…" : ready === 1 ? "Use the 1 name found" : `Use all ${ready} names`}
+                </button>
+            {/if}
+        </span>
+    </div>
+
+    {#if offerChannelNames && names.length > 0}
+        <div class="wayback__names">
+            <span>This channel was called</span>
+            {#each names as item (item.name)}
+                <button
+                    type="button"
+                    title="Use this as the channel name"
+                    on:click={() => dispatch("channelname", item.name)}
+                    {disabled}
+                >
+                    {item.name}
+                    <small>{item.first_seen === item.last_seen ? item.first_seen : `${item.first_seen}–${item.last_seen}`}</small>
+                </button>
+            {/each}
+        </div>
+    {/if}
+
+    <HelpNote id="recovery.wayback">
+        <p>
+            The Internet Archive keeps old copies of YouTube pages. A lookup reads a few copies
+            of this channel's page for video titles, then looks for an archived page of each
+            video that still has no name. It runs in the background and can take several
+            minutes; Wayback is slow and sometimes offline, in which case try again later.
+        </p>
+        <p>
+            What it finds are suggestions. Nothing is renamed until you press "Use this name"
+            on a video or "Use all names" here. A date is only filled in when it is known to
+            the day; rougher ages are shown as a hint.
+        </p>
+        <p>
+            Only the channel ID and video IDs are sent to the Internet Archive. A channel page
+            lists just its newest videos, so older videos often have no name to find.
+        </p>
+    </HelpNote>
+</section>
+
+<style>
+    .wayback { display: grid; gap: 6px; padding: 7px 9px; border-bottom: 1px solid var(--rule-dim, var(--line-soft)); background: var(--surface); font-size: 11px; }
+    .wayback__row { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 12px; }
+    .wayback__title { display: inline-flex; align-items: center; gap: 6px; color: var(--text); font-weight: 700; }
+    .wayback__title i { color: var(--accent); }
+    .wayback__status { min-width: 0; flex: 1 1 220px; color: var(--muted, var(--text-muted)); overflow-wrap: anywhere; }
+    .wayback__error { color: var(--danger-text, #f0d4ce); }
+    .wayback__actions { display: flex; flex-wrap: wrap; gap: 6px; }
+    .wayback button { display: inline-flex; min-height: 28px; align-items: center; gap: 6px; padding: 3px 9px; border: 1px solid var(--rule, var(--line)); border-radius: 0; background: var(--row, var(--surface-raised)); color: var(--text); cursor: pointer; font: inherit; font-size: 11px; font-weight: 600; }
+    .wayback button:hover:not(:disabled) { background: var(--row-hover, var(--surface-hover)); }
+    .wayback button:disabled { cursor: not-allowed; opacity: .55; }
+    .wayback .wayback__primary { border-color: var(--accent-strong, var(--accent)); background: var(--accent); color: var(--page-deep, #2b3329); }
+    .wayback .wayback__primary:hover:not(:disabled) { background: var(--accent-strong, var(--accent)); }
+    .wayback__names { display: flex; flex-wrap: wrap; align-items: center; gap: 5px; color: var(--muted, var(--text-muted)); }
+    .wayback__names small { color: var(--muted, var(--text-muted)); font-weight: 400; }
+    @media (max-width: 640px) {
+        .wayback button { min-height: 44px; }
+    }
+</style>

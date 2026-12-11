@@ -2,6 +2,7 @@
     import { createEventDispatcher, onDestroy, onMount, tick } from "svelte";
     import RecoveredChannelRename from "./RecoveredChannelRename.svelte";
     import RecoveredVideoDetails from "./RecoveredVideoDetails.svelte";
+    import WaybackNames from "./WaybackNames.svelte";
     import HelpNote from "./ui/HelpNote.svelte";
     import RowMenu from "./ui/RowMenu.svelte";
     import {
@@ -55,6 +56,8 @@
 
     let step: RecoveredChannelStep = "channel";
     let targetChannelName = "";
+    // Names the Wayback lookup found, by video ID.
+    let waybackVideos: Record<string, any> = {};
     let investigation: RecoveredChannelInvestigation | null = null;
     let items: RecoveredChannelItem[] = [];
     let itemsPage = 0;
@@ -631,6 +634,20 @@
 
     function replaceItem(next: RecoveredChannelItem) {
         items = items.map((item) => (item.id === next.id ? next : item));
+    }
+
+    async function handleWaybackApplied() {
+        if (!investigation?.id) return;
+        // Names change the planned link names, so a reviewed plan is stale.
+        plan = null;
+        changed = true;
+        const stepBefore = step;
+        try {
+            await loadCase(investigation.id, true);
+            step = stepBefore;
+        } catch (value) {
+            error = `The names were applied, but the list could not be reloaded: ${messageFrom(value)}`;
+        }
     }
 
     function handleVideoDetailsSaved(
@@ -1780,6 +1797,19 @@
         </ol>
     </nav>
 
+    {#if !loadingInitial}
+        <WaybackNames
+            channelId={sourceChannelId}
+            caseId={investigation?.id ?? ""}
+            refreshKey={items.filter((item) => item.manual_title).length}
+            offerChannelNames={step === "channel"}
+            disabled={actionBusy}
+            on:suggestions={(event) => (waybackVideos = event.detail)}
+            on:channelname={(event) => (targetChannelName = event.detail)}
+            on:applied={handleWaybackApplied}
+        />
+    {/if}
+
     {#if error}
         <div class="workflow-notice workflow-notice--error" role="alert">
             <i class="bi bi-exclamation-triangle" aria-hidden="true"></i>
@@ -2120,7 +2150,7 @@
                                         <code>{item.video_id}</code>
                                     </div>
                                     {#if investigation?.id}
-                                        <RecoveredVideoDetails caseId={investigation.id} {item} disabled={actionBusy || Boolean(activeJob && !terminalJobStatuses.has(jobStatus(activeJob)))} on:saved={handleVideoDetailsSaved} />
+                                        <RecoveredVideoDetails caseId={investigation.id} {item} suggestion={waybackVideos[item.video_id] ?? null} disabled={actionBusy || Boolean(activeJob && !terminalJobStatuses.has(jobStatus(activeJob)))} on:saved={handleVideoDetailsSaved} />
                                     {/if}
                                     <dl class="media-facts">
                                         <div><dt>Size</dt><dd>{formatBytes(item.size_bytes)}</dd></div>
@@ -2375,7 +2405,7 @@
                                         <code>{item.video_id}</code>
                                     </div>
                                     {#if investigation?.id}
-                                        <RecoveredVideoDetails caseId={investigation.id} {item} disabled={actionBusy || Boolean(activeJob && !terminalJobStatuses.has(jobStatus(activeJob)))} on:saved={handleVideoDetailsSaved} />
+                                        <RecoveredVideoDetails caseId={investigation.id} {item} suggestion={waybackVideos[item.video_id] ?? null} disabled={actionBusy || Boolean(activeJob && !terminalJobStatuses.has(jobStatus(activeJob)))} on:saved={handleVideoDetailsSaved} />
                                     {/if}
                                     <dl class="media-facts">
                                         <div><dt>Size</dt><dd>{formatBytes(item.size_bytes)}</dd></div>
@@ -2641,7 +2671,7 @@
                                 </div>
                                 <p>{linkStatusExplanation(item)}</p>
                                 {#if investigation?.id && item.link_status === "healthy"}
-                                    <RecoveredVideoDetails caseId={investigation.id} {item} disabled={actionBusy || Boolean(activeJob && !terminalJobStatuses.has(jobStatus(activeJob)))} on:saved={handleVideoDetailsSaved} />
+                                    <RecoveredVideoDetails caseId={investigation.id} {item} suggestion={waybackVideos[item.video_id] ?? null} disabled={actionBusy || Boolean(activeJob && !terminalJobStatuses.has(jobStatus(activeJob)))} on:saved={handleVideoDetailsSaved} />
                                 {/if}
                                 <div class="published-link-path"><span>Source</span><code>{item.path}</code></div>
                                 <div class="published-link-path"><span>Managed path</span><code>{publishedPath(item)}</code></div>

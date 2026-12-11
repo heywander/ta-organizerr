@@ -228,6 +228,12 @@ CHANNEL_WATCH_AUTO_LABEL = _bool_env("CHANNEL_WATCH_AUTO_LABEL", False)
 CHANNEL_WATCH_AUTO_LABEL_DAILY_LIMIT = _nonnegative_int(
     "CHANNEL_WATCH_AUTO_LABEL_DAILY_LIMIT", 5
 )
+# Wayback name lookup for recovered channels. How many archived channel pages
+# to read per lookup, how many single video pages to look for per run, and
+# how long to wait between requests to the Internet Archive.
+WAYBACK_CHANNEL_CAPTURES = min(40, _positive_int("WAYBACK_CHANNEL_CAPTURES", 12))
+WAYBACK_VIDEO_LOOKUP_LIMIT = min(2000, _nonnegative_int("WAYBACK_VIDEO_LOOKUP_LIMIT", 200))
+WAYBACK_REQUEST_PAUSE_SECONDS = _nonnegative_float("WAYBACK_REQUEST_PAUSE_SECONDS", 1.5)
 # Optional outbound alert. The URL often carries a secret token, so it is
 # never logged and never returned by the API.
 SOURCE_HEALTH_WEBHOOK_URL = os.getenv("SOURCE_HEALTH_WEBHOOK_URL", "").strip()
