@@ -57,6 +57,8 @@ _INDEX_BACKOFF_SECONDS = (5, 10, 20, 30)
 _MAX_TITLE_LENGTH = 200
 _MAX_CHANNEL_NAME_LENGTH = 120
 _ACTIVE = ("queued", "running")
+# The channel-ID address plus the "@name" addresses a channel has used.
+_MAX_ADDRESSES = 6
 
 _lock = threading.RLock()
 _threads: dict[str, threading.Thread] = {}
@@ -133,15 +135,22 @@ def viewer_url(timestamp: str, original: str) -> str:
     return f"https://web.archive.org/web/{timestamp}/{original}"
 
 
-def list_channel_captures(channel_id: str, *, cancelled=lambda: False) -> list[dict[str, str]]:
-    """Every archived copy of the channel's pages, oldest first.
+def channel_address(channel_id: str) -> str:
+    return f"youtube.com/channel/{channel_id}"
 
-    The index is the slow and unreliable part of Wayback, so it is asked a
-    few times before giving up.
+
+def list_captures(address: str, *, cancelled=lambda: False) -> list[dict[str, str]]:
+    """Every archived copy of the pages under one address, oldest first.
+
+    ``address`` is ``youtube.com/channel/<ID>`` or ``youtube.com/@handle``;
+    copies of its tabs (``/videos``, ``/featured``) are included. The index
+    is the slow and unreliable part of Wayback, so it is asked a few times
+    before giving up.
     """
+    marker = address.split("youtube.com/", 1)[-1].casefold()
     url = (
         "https://web.archive.org/cdx/search/cdx"
-        f"?url={quote('youtube.com/channel/' + channel_id, safe='')}"
+        f"?url={quote(address, safe='')}"
         "&matchType=prefix&output=json&fl=timestamp,original,statuscode,mimetype"
         "&collapse=digest&limit=1000"
     )
@@ -163,7 +172,7 @@ def list_channel_captures(channel_id: str, *, cancelled=lambda: False) -> list[d
                         and row[2] == "200"
                         and str(row[3]).startswith("text/html")
                         and re.fullmatch(r"\d{14}", str(row[0]))
-                        and channel_id in str(row[1])
+                        and _under_address(str(row[1]), marker)
                     ):
                         captures.append({"timestamp": row[0], "original": str(row[1])})
                 return sorted(captures, key=lambda item: item["timestamp"])
@@ -177,12 +186,28 @@ def list_channel_captures(channel_id: str, *, cancelled=lambda: False) -> list[d
     )
 
 
-def pick_captures(captures: list[dict[str, str]], limit: int) -> list[dict[str, str]]:
-    """Which copies to read: the Videos tab first, then newest, then a spread.
+def _under_address(original: str, marker: str) -> bool:
+    """The copy is of this address itself or of one of its tabs.
 
-    One copy per day is enough, and the newest copies of a channel usually
-    list the most videos; a few older ones are kept for videos that were
-    later removed and for earlier channel names.
+    A prefix search for ``@name`` also returns ``@name2``; those are someone
+    else's pages.
+    """
+    path = original.split("youtube.com/", 1)[-1].split("?", 1)[0].split("#", 1)[0]
+    path = path.rstrip("/").casefold()
+    return path == marker or path.startswith(marker + "/")
+
+
+def list_channel_captures(channel_id: str, *, cancelled=lambda: False) -> list[dict[str, str]]:
+    return list_captures(channel_address(channel_id), cancelled=cancelled)
+
+
+def pick_captures(captures: list[dict[str, str]], limit: int) -> list[dict[str, str]]:
+    """Which copies to read: the Videos tab first, then an even spread in time.
+
+    One copy per day is enough. A home page lists only the newest dozen
+    videos of its day, so copies from different times name different videos,
+    and the newest copies of a channel that is gone are often empty. The
+    oldest and the newest are always kept.
     """
     by_day: dict[tuple[str, bool], dict[str, str]] = {}
     for capture in captures:
@@ -198,12 +223,18 @@ def pick_captures(captures: list[dict[str, str]], limit: int) -> list[dict[str, 
     )
     if len(ordered) <= limit:
         return sorted(ordered, key=lambda item: item["timestamp"], reverse=True)
-    newest = ordered[: max(1, (limit * 2) // 3)]
-    rest = ordered[len(newest):]
-    wanted = limit - len(newest)
-    step = len(rest) / wanted
-    spread = [rest[int(index * step)] for index in range(wanted)]
-    return newest + spread
+    tabs = [item for item in ordered if "/videos" in item["original"].split("?", 1)[0]][:limit]
+    rest = sorted(
+        (item for item in ordered if item not in tabs), key=lambda item: item["timestamp"]
+    )
+    wanted = limit - len(tabs)
+    if wanted <= 0 or not rest:
+        return tabs
+    if wanted == 1:
+        return tabs + [rest[-1]]
+    step = (len(rest) - 1) / (wanted - 1)
+    spread = [rest[round(index * step)] for index in range(wanted)]
+    return tabs + sorted(spread, key=lambda item: item["timestamp"], reverse=True)
 
 
 def find_video_capture(video_id: str) -> str | None:
@@ -293,7 +324,13 @@ def parse_channel_page(html: str, channel_id: str) -> dict[str, Any]:
     "other_channel"}``. ``other_channel`` is true when the page says it
     belongs to a different channel ID, in which case nothing in it is used.
     """
-    result: dict[str, Any] = {"channel_name": None, "videos": [], "other_channel": False}
+    result: dict[str, Any] = {
+        "channel_name": None, "videos": [], "other_channel": False,
+        # The page itself states it belongs to this channel ID.
+        "confirmed": False,
+        # "@name" addresses the page gives for this channel.
+        "handles": [],
+    }
     data = _embedded_json(html, "ytInitialData")
     seen: set[str] = set()
     if data is not None:
@@ -303,7 +340,14 @@ def parse_channel_page(html: str, channel_id: str) -> dict[str, Any]:
             if isinstance(external, str) and external and external != channel_id:
                 result["other_channel"] = True
                 return result
+            result["confirmed"] = external == channel_id
             result["channel_name"] = _clean(meta.get("title"), _MAX_CHANNEL_NAME_LENGTH)
+            if result["confirmed"]:
+                addresses = [meta.get("vanityChannelUrl"), *(meta.get("ownerUrls") or [])]
+                for address in addresses:
+                    match = _HANDLE_RE.search(address) if isinstance(address, str) else None
+                    if match and match.group(1) not in result["handles"]:
+                        result["handles"].append(match.group(1))
         for node in _walk(data):
             video_id = node.get("videoId")
             if not isinstance(video_id, str) or not is_valid_youtube_id(video_id):
@@ -333,6 +377,9 @@ def parse_channel_page(html: str, channel_id: str) -> dict[str, Any]:
         if match:
             result["channel_name"] = _clean(_unescape(match.group(1)), _MAX_CHANNEL_NAME_LENGTH)
     return result
+
+
+_HANDLE_RE = re.compile(r"youtube\.com/(@[A-Za-z0-9_.\-]{3,40})(?:[/?#]|$)")
 
 
 def _unescape(value: str) -> str:
@@ -566,38 +613,100 @@ def run_lookup(channel_id: str) -> None:
         started_at=_now(), completed_at=None,
     )
     try:
-        captures = list_channel_captures(channel_id, cancelled=cancelled)
-        chosen = pick_captures(captures, WAYBACK_CHANNEL_CAPTURES)
-        _set_status(
-            channel_id, phase="channel_pages", total=len(chosen), captures_found=len(captures),
-            message=f"Reading {len(chosen)} of {len(captures)} archived channel pages",
-        )
-        for index, capture in enumerate(chosen, start=1):
-            if cancelled():
-                break
-            status, body = _fetch(stored_copy_url(capture["timestamp"], capture["original"]))
-            if status == 200 and body:
-                page = parse_channel_page(body.decode("utf-8", "replace"), channel_id)
-                if not page["other_channel"]:
+        # The channel is archived under its ID address and under each "@name"
+        # it has used; the pages themselves say which names those are.
+        addresses = [channel_address(channel_id)]
+        done: set[str] = set()
+        copies_found = 0
+        unread = 0
+        with get_db() as conn:
+            already_read = {
+                (row["timestamp"], row["original"])
+                for row in conn.execute(
+                    "SELECT timestamp, original FROM wayback_pages_read WHERE channel_id = ?",
+                    (channel_id,),
+                )
+            }
+        while addresses and len(done) < _MAX_ADDRESSES and not cancelled():
+            address = addresses.pop(0)
+            done.add(address.casefold())
+            by_handle = "/@" in address
+            label = address.split("youtube.com/", 1)[-1] if by_handle else "the channel"
+            _set_status(
+                channel_id, phase="index", current=0, total=0,
+                message=f"Asking Wayback which copies of {label} exist",
+            )
+            try:
+                captures = list_captures(address, cancelled=cancelled)
+            except WaybackError:
+                if not by_handle:
+                    raise
+                # The ID address already gave results; a handle is a bonus.
+                continue
+            copies_found += len(captures)
+            # Copies read on an earlier run are not fetched again, so running
+            # the lookup again works through the ones that are left.
+            chosen = pick_captures(
+                [
+                    capture for capture in captures
+                    if (capture["timestamp"], capture["original"]) not in already_read
+                ],
+                WAYBACK_CHANNEL_CAPTURES,
+            )
+            _set_status(
+                channel_id, phase="channel_pages", current=0, total=len(chosen),
+                captures_found=copies_found,
+                message=f"Reading {len(chosen)} of {len(captures)} archived pages of {label}",
+            )
+            for index, capture in enumerate(chosen, start=1):
+                if cancelled():
+                    break
+                copy_url = stored_copy_url(capture["timestamp"], capture["original"])
+                status, body = _fetch(copy_url)
+                if status != 200 and status != 404:
+                    # Wayback often fails once and answers the second time.
+                    _pause()
+                    _pause()
+                    status, body = _fetch(copy_url)
+                if status != 200 or not body:
+                    unread += 1
+                else:
+                    page = parse_channel_page(body.decode("utf-8", "replace"), channel_id)
                     with get_db() as conn:
-                        if page["channel_name"]:
-                            _store_channel_name(
-                                conn, channel_id, page["channel_name"],
-                                capture["timestamp"], capture["original"],
-                            )
-                        for video in page["videos"]:
-                            published, precision = estimate_published(
-                                capture["timestamp"], video["age"]
-                            )
-                            _store_video(
-                                conn, channel_id, video["video_id"], title=video["title"],
-                                published=published, precision=precision,
-                                timestamp=capture["timestamp"], original=capture["original"],
-                                kind="channel_page",
-                            )
+                        conn.execute(
+                            "INSERT OR REPLACE INTO wayback_pages_read "
+                            "(channel_id, timestamp, original, read_at) VALUES (?, ?, ?, ?)",
+                            (channel_id, capture["timestamp"], capture["original"], _now()),
+                        )
                         conn.commit()
-            _set_status(channel_id, current=index)
-            _pause()
+                    already_read.add((capture["timestamp"], capture["original"]))
+                    # A handle can pass to another channel later, so a page
+                    # found by handle must state this channel's ID itself.
+                    usable = not page["other_channel"] and (page["confirmed"] or not by_handle)
+                    if usable:
+                        with get_db() as conn:
+                            if page["channel_name"]:
+                                _store_channel_name(
+                                    conn, channel_id, page["channel_name"],
+                                    capture["timestamp"], capture["original"],
+                                )
+                            for video in page["videos"]:
+                                published, precision = estimate_published(
+                                    capture["timestamp"], video["age"]
+                                )
+                                _store_video(
+                                    conn, channel_id, video["video_id"], title=video["title"],
+                                    published=published, precision=precision,
+                                    timestamp=capture["timestamp"],
+                                    original=capture["original"], kind="channel_page",
+                                )
+                            conn.commit()
+                        for handle in page["handles"]:
+                            found = f"youtube.com/{handle}"
+                            if found.casefold() not in done and found not in addresses:
+                                addresses.append(found)
+                _set_status(channel_id, current=index)
+                _pause()
 
         # Second pass: the files we actually hold that still lack a name or
         # a sure date. Unnamed ones first.
@@ -667,18 +776,35 @@ def run_lookup(channel_id: str) -> None:
             )
             return
         with get_db() as conn:
-            names = conn.execute(
-                "SELECT COUNT(*) FROM wayback_video_names WHERE channel_id = ?", (channel_id,)
-            ).fetchone()[0]
-        tail = (
-            f" {remaining} more videos can be looked up by running it again."
-            if remaining > 0 else ""
-        )
+            named = {
+                row["video_id"]
+                for row in conn.execute(
+                    "SELECT video_id FROM wayback_video_names WHERE channel_id = ?",
+                    (channel_id,),
+                )
+            }
+        # What matters is the files actually held. An archived page can also
+        # list videos that are not in this folder; those never match anything.
+        matched = len(named.intersection(held))
+        parts = [
+            f"Names found for {matched} of your {len(held)} files"
+            if held else f"{len(named)} video names found",
+            f"({copies_found} archived copies exist).",
+        ]
+        if unread:
+            parts.append(
+                f"{unread} {'copy' if unread == 1 else 'copies'} could not be read; "
+                "look again to retry."
+            )
+        if remaining > 0:
+            parts.append(f"{remaining} more videos can be looked up by running it again.")
         _set_status(
-            channel_id, status="completed", completed_at=_now(),
-            message=f"Found names for {names} videos in {len(captures)} archived copies.{tail}",
+            channel_id, status="completed", completed_at=_now(), message=" ".join(parts),
         )
-        log(f"🕰️ [WAYBACK] {channel_id}: {names} video names from {len(captures)} archived copies.")
+        log(
+            f"🕰️ [WAYBACK] {channel_id}: names for {matched} of {len(held)} held files, "
+            f"{len(named)} names seen in {copies_found} archived copies, {unread} unread."
+        )
     except WaybackError as exc:
         _set_status(channel_id, status="failed", completed_at=_now(), error=str(exc))
         log(f"⚠️ [WAYBACK] Lookup for {channel_id} failed: {exc}")

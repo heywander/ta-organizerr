@@ -5,6 +5,7 @@ import tempfile
 import unittest
 from pathlib import Path
 from unittest.mock import MagicMock, patch
+from urllib.parse import parse_qs, urlsplit
 
 from flask import Flask
 
@@ -20,9 +21,13 @@ V3 = "li7qnMnW03w"
 V4 = "abcdefghijk"
 
 
-def channel_html(videos, *, name="Sent My Own Way", channel_id=CHANNEL, form="var") -> str:
+def channel_html(videos, *, name="Sent My Own Way", channel_id=CHANNEL, form="var", handle=None) -> str:
+    meta = {"title": name, "externalId": channel_id}
+    if handle:
+        meta["vanityChannelUrl"] = f"http://www.youtube.com/{handle}"
+        meta["ownerUrls"] = [f"http://www.youtube.com/{handle}"]
     data = {
-        "metadata": {"channelMetadataRenderer": {"title": name, "externalId": channel_id}},
+        "metadata": {"channelMetadataRenderer": meta},
         "contents": {"items": [
             {"gridVideoRenderer": {
                 "videoId": video_id,
@@ -154,6 +159,7 @@ class ReadingPagesTests(unittest.TestCase):
         stamps = [item["timestamp"] for item in chosen]
         self.assertEqual(len(set(stamp[:8] for stamp in stamps)), 6)
         self.assertIn("20201201120000", stamps)       # newest kept
+        self.assertIn("20200101120000", stamps)       # and the oldest
         self.assertTrue(any(stamp < "20200601" for stamp in stamps))  # and older ones
         self.assertEqual(len(wayback.pick_captures(captures[:3], 12)), 3)
 
@@ -163,6 +169,7 @@ class FakeArchive:
 
     def __init__(self) -> None:
         self.index_failures = 0
+        self.offline_addresses: set[str] = set()
         self.captures: list[tuple[str, str]] = []
         self.pages: dict[str, str] = {}
         self.video_captures: dict[str, str] = {}
@@ -171,11 +178,19 @@ class FakeArchive:
     def fetch(self, url: str) -> tuple[int, bytes]:
         self.requests.append(url)
         if "/cdx/search/cdx" in url:
+            address = parse_qs(urlsplit(url).query)["url"][0]
+            if address in self.offline_addresses:
+                return 503, b"<html>Temporarily Offline</html>"
             if self.index_failures > 0:
                 self.index_failures -= 1
                 return 503, b"<html>Temporarily Offline</html>"
             rows = [["timestamp", "original", "statuscode", "mimetype"]]
-            rows += [[stamp, original, "200", "text/html"] for stamp, original in self.captures]
+            # A prefix search: everything that starts with the address.
+            rows += [
+                [stamp, original, "200", "text/html"]
+                for stamp, original in self.captures
+                if original.split("youtube.com/", 1)[-1].startswith(address.split("youtube.com/", 1)[-1])
+            ]
             rows.append(["20200101000000", f"https://www.youtube.com/channel/{CHANNEL}", "404", "text/html"])
             return 200, json.dumps(rows).encode()
         if "archive.org/wayback/available" in url:
@@ -260,7 +275,53 @@ class LookupTests(unittest.TestCase):
         self.assertNotIn(V4, videos)
         # A day-precise video was not looked up a second time.
         self.assertFalse(any(V1 in url and "available" in url for url in self.archive.requests))
-        self.assertIn("3 videos", result["message"])
+        self.assertIn("Names found for 3 of your 4 files", result["message"])
+
+    def test_copies_under_the_channels_handle_are_found_and_read_too(self) -> None:
+        base = f"https://www.youtube.com/channel/{CHANNEL}"
+        handle = "https://www.youtube.com/@SentMyOwnWay"
+        self.held = []
+        self.archive.captures = [
+            ("20250620185035", base),
+            ("20240716052031", handle),
+            ("20241118205205", handle + "/videos"),
+            ("20251205152901", handle),            # the handle now belongs to someone else
+            ("20230101000000", handle),            # a copy that does not say whose it is
+            ("20240101000000", handle + "2"),      # a different handle that starts the same
+        ]
+        self.archive.pages = {
+            "20250620185035id_": channel_html([(V1, "Newest", "3 days ago")], handle="@SentMyOwnWay"),
+            "20240716052031id_": channel_html([(V2, "From 2024", "1 day ago")], handle="@SentMyOwnWay"),
+            "20241118205205id_": channel_html([(V3, "From the videos tab", "5 days ago")], handle="@SentMyOwnWay"),
+            "20251205152901id_": channel_html([(V4, "Not ours", "1 day ago")], channel_id=OTHER, name="Squatter"),
+            "20230101000000id_": f'<html><title>Old - YouTube</title><a title="Unverified" href="/watch?v={V4}">x</a></html>',
+            "20240101000000id_": channel_html([(V4, "Other handle", "1 day ago")]),
+        }
+
+        result = self.run_lookup()
+
+        self.assertEqual(result["status"], "completed")
+        self.assertEqual(set(result["videos"]), {V1, V2, V3})
+        self.assertEqual(result["videos"][V2]["published"], "2024-07-15")
+        self.assertIn("/web/20241118205205/https://www.youtube.com/@SentMyOwnWay/videos", result["videos"][V3]["source_url"])
+        self.assertEqual([item["name"] for item in result["channel_names"]], ["Sent My Own Way"])
+        asked = [parse_qs(urlsplit(url).query)["url"][0] for url in self.archive.requests if "cdx" in url]
+        self.assertEqual(asked, [f"youtube.com/channel/{CHANNEL}", "youtube.com/@SentMyOwnWay"])
+        self.assertFalse(any("20240101000000" in url for url in self.archive.requests))
+        self.assertIn("5 archived copies", result["message"])
+        self.assertIn("3 video names found", result["message"])
+
+    def test_a_handle_whose_index_is_offline_does_not_lose_what_the_channel_address_gave(self) -> None:
+        base = f"https://www.youtube.com/channel/{CHANNEL}"
+        self.held = []
+        self.archive.captures = [("20250620185035", base)]
+        self.archive.pages = {
+            "20250620185035id_": channel_html([(V1, "Newest", "3 days ago")], handle="@SentMyOwnWay"),
+        }
+        self.archive.offline_addresses = {"youtube.com/@SentMyOwnWay"}
+        result = self.run_lookup()
+        self.assertEqual(result["status"], "completed")
+        self.assertEqual(set(result["videos"]), {V1})
 
     def test_a_rough_age_is_a_hint_not_a_date(self) -> None:
         self.held = [V2]
@@ -283,6 +344,32 @@ class LookupTests(unittest.TestCase):
         self.archive.requests.clear()
         self.run_lookup()
         self.assertEqual([url for url in self.archive.requests if "available" in url], [])
+
+    def test_a_page_that_fails_is_tried_twice_reported_and_read_on_the_next_run(self) -> None:
+        self.held = [V1]
+        broken = {"count": 0}
+        real = self.archive.fetch
+
+        def flaky(url):
+            if "20250620185035id_" in url and broken["count"] < 2:
+                broken["count"] += 1
+                self.archive.requests.append(url)
+                return 0, b""
+            return real(url)
+
+        with patch.object(wayback, "_fetch", side_effect=flaky):
+            first = wayback.start_lookup(CHANNEL, "tester", background=False)
+            self.assertEqual(broken["count"], 2)
+            self.assertIn("1 copy could not be read", first["message"])
+            self.assertNotIn(V1, first["videos"])
+            self.archive.requests.clear()
+            second = wayback.start_lookup(CHANNEL, "tester", background=False)
+        self.assertIn(V1, second["videos"])
+        self.assertNotIn("could not be read", second["message"])
+        pages = [url for url in self.archive.requests if "id_/" in url and "watch" not in url]
+        # Only the copy that failed was fetched again, not the one already read.
+        self.assertEqual(len(pages), 1)
+        self.assertIn("20250620185035id_", pages[0])
 
     def test_the_per_run_limit_leaves_the_rest_for_the_next_run(self) -> None:
         with patch.object(wayback, "WAYBACK_VIDEO_LOOKUP_LIMIT", 1):

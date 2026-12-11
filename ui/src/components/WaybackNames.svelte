@@ -223,8 +223,10 @@
             the day; rougher ages are shown as a hint.
         </p>
         <p>
-            Only the channel ID and video IDs are sent to the Internet Archive. A channel page
-            lists just its newest videos, so older videos often have no name to find.
+            Only the channel ID, its @name and video IDs are sent to the Internet Archive.
+            A name is matched by the exact video ID, so it can only land on that video.
+            A channel page lists just its newest videos, so copies from different years
+            are read; looking again continues with copies not read yet.
         </p>
     </HelpNote>
 </section>

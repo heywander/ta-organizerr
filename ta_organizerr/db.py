@@ -431,6 +431,13 @@ CREATE TABLE IF NOT EXISTS wayback_video_names (
     kind TEXT,
     PRIMARY KEY (channel_id, video_id)
 );
+CREATE TABLE IF NOT EXISTS wayback_pages_read (
+    channel_id TEXT NOT NULL,
+    timestamp TEXT NOT NULL,
+    original TEXT NOT NULL,
+    read_at TIMESTAMP,
+    PRIMARY KEY (channel_id, timestamp, original)
+);
 CREATE TABLE IF NOT EXISTS wayback_video_checks (
     channel_id TEXT NOT NULL,
     video_id TEXT NOT NULL,

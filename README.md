@@ -415,19 +415,25 @@ Addresses from earlier versions (`/reconciliation`, `/availability`,
   channel name into the form to use it. These are optional browser lookups.
 - **Names from Wayback.** A channel investigation can look up lost names in
   the Internet Archive. **Look up names** runs in the background: it asks
-  Wayback which copies of the channel's page exist, reads up to
-  `WAYBACK_CHANNEL_CAPTURES` of them for video IDs, titles and ages, and then
+  Wayback which copies of the channel's page exist, under its channel-ID
+  address and under each `@name` address those pages give for it, reads up
+  to `WAYBACK_CHANNEL_CAPTURES` copies per address, spread across the years,
+  for video IDs, titles and ages, and then
   looks for an archived page of each video in the download folder that still
   has no name or no exact date (up to `WAYBACK_VIDEO_LOOKUP_LIMIT` per run;
-  run it again to continue). Results are stored, so a lookup is only needed
-  once. What it finds are suggestions: each video shows **Use this name**,
+  run it again to continue). Results and the list of copies already read are
+  stored, so looking again only fetches what is left or what failed. What it finds are suggestions: each video shows **Use this name**,
   and **Use all names** fills in every video that has none, through the same
   path as typing the name in. A name already entered is never overwritten. A
   date is filled in only when it is known to the day; rougher ages
   ("3 months ago") are shown as a hint. The names the channel itself had
   over the years are offered when naming the recovered channel. Only
   `web.archive.org` and `archive.org` are contacted, with nothing but the
-  channel ID and video IDs. Wayback is slow and sometimes offline; a failed
+  channel ID, its `@name` and video IDs. A name is only ever attached to the
+  exact video ID it was listed under, so a video from another channel that
+  happens to appear on an archived page never matches one of your files, and
+  a page reached through an `@name` is used only when it states this
+  channel's ID. Wayback is slow and sometimes offline; a failed
   lookup can simply be started again. A channel page lists only its newest
   videos, so older videos often have no name to find.
 - A recovered video can be given a title, an optional publication date, and the
