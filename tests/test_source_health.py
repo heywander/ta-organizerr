@@ -111,7 +111,7 @@ class SourceHealthTestCase(unittest.TestCase):
         self.fake = FakeSalvage()
         self.ta_video = {
             "channel": {"channel_id": CHANNEL},
-            "media_url": f"{CHANNEL}/{VIDEO}.mp4",
+            "media_url": f"/youtube/{CHANNEL}/{VIDEO}.mp4",
             "player": {"duration": 100},
             "streams": [{"type": "video", "height": 1080}],
         }
@@ -123,6 +123,9 @@ class SourceHealthTestCase(unittest.TestCase):
             "request": MagicMock(return_value="task-1"),
             "delete_item": MagicMock(return_value=True),
             "probe": MagicMock(return_value={"state": "available", "reason_code": "public"}),
+            "channel_probe": MagicMock(
+                return_value={"state": "accessible", "reason_code": "channel_page"}
+            ),
         }
         self.patchers = [
             patch.object(db, "DB_PATH", self.data / "videos.db"),
@@ -146,6 +149,7 @@ class SourceHealthTestCase(unittest.TestCase):
             patch.object(ta_api, "request_redownload", self.mocks["request"]),
             patch.object(ta_api, "delete_download_item", self.mocks["delete_item"]),
             patch.object(availability, "_rate_limited_video_probe", self.mocks["probe"]),
+            patch.object(availability, "probe", self.mocks["channel_probe"]),
         ]
         for patcher in self.patchers:
             patcher.start()
@@ -716,6 +720,161 @@ class RedownloadTests(SourceHealthTestCase):
         self.mocks["request"].assert_not_called()
         self.assertEqual(len(self.events("redownload_unavailable")), 1)
 
+    def test_the_path_tubearchivist_reports_is_matched_whatever_its_media_root(self) -> None:
+        rel = f"{CHANNEL}/{VIDEO}.mp4"
+        same = source_health._same_media_path
+        self.assertTrue(same(f"/youtube/{CHANNEL}/{VIDEO}.mp4", rel))
+        self.assertTrue(same(f"/media/{CHANNEL}/{VIDEO}.mp4", rel))
+        self.assertTrue(same(rel, rel))
+        # The API URL-quotes the path.
+        self.assertTrue(same("/youtube/UC%2Dab/a%20b.mp4", "UC-ab/a b.mp4"))
+        self.assertFalse(same(f"/youtube/{OTHER_CHANNEL}/{VIDEO}.mp4", rel))
+        self.assertFalse(same(f"/youtube/{CHANNEL}/{SECOND}.mp4", rel))
+        self.assertFalse(same(f"/youtube/{VIDEO}.mp4", rel))
+        self.assertFalse(same("", rel))
+
+    def test_a_real_tubearchivist_path_does_not_block_and_a_wrong_one_names_both(self) -> None:
+        self.make_bad()
+        rid = self.start()
+        self.step(T0 + timedelta(hours=2))
+        self.assertEqual(self.attempt(rid)["status"], "probing")
+
+        with db.get_db() as conn:
+            conn.execute("DELETE FROM source_redownloads")
+            conn.commit()
+        self.ta_video = {**self.ta_video, "media_url": f"/youtube/{CHANNEL}/{SECOND}.mp4"}
+        rid = self.start()
+        with patch.object(source_health, "log") as logged:
+            self.step(T0 + timedelta(hours=2))
+        attempt = self.attempt(rid)
+        self.assertEqual(attempt["status"], "blocked")
+        # The reason is also sent in alerts, so the paths go to the log only.
+        self.assertNotIn(CHANNEL, attempt["error"])
+        self.assertIn("activity log", attempt["error"])
+        lines = " ".join(str(call.args[0]) for call in logged.call_args_list)
+        self.assertIn(f"/youtube/{CHANNEL}/{SECOND}.mp4", lines)
+        self.assertIn(f"{CHANNEL}/{VIDEO}.mp4", lines)
+
+    def channel_state(self, channel: str = CHANNEL):
+        with db.get_db() as conn:
+            return conn.execute(
+                "SELECT designation, current_state FROM channel_identities WHERE channel_id = ?",
+                (channel,),
+            ).fetchone()
+
+    def test_a_channel_that_is_gone_stops_the_attempt_before_the_video_is_asked_about(self) -> None:
+        path = self.make_bad()
+        before = path.read_bytes()
+        self.make_bad(SECOND)
+        self.mocks["channel_probe"].return_value = {
+            "state": "terminated_explicit", "reason_code": "account_terminated",
+        }
+        now = T0 + timedelta(hours=2)
+        rid = self.start()
+        self.step(now)
+        self.step(now)
+        attempt = self.attempt(rid)
+        self.assertEqual((attempt["status"], attempt["backup_path"]), ("unavailable", None))
+        self.assertIn("channel is no longer on YouTube", attempt["error"])
+        self.assertEqual(attempt["availability_state"], "channel_terminated")
+        self.assertEqual(path.read_bytes(), before)
+        self.assertFalse((self.salvage_dir / "source-redownloads").exists())
+        self.mocks["channel_probe"].assert_called_once_with("channel", CHANNEL)
+        self.mocks["probe"].assert_not_called()
+        self.mocks["request"].assert_not_called()
+        # The answer is kept with the other availability evidence ...
+        self.assertEqual(self.channel_state()["current_state"], "terminated_explicit")
+        self.assertTrue(source_health._video_payload(VIDEO)["channel_gone"])
+
+        # ... so the next damaged video in that channel costs no lookup at all.
+        self.ta_video = {**self.ta_video, "media_url": f"/youtube/{CHANNEL}/{SECOND}.mp4"}
+        second = self.start(SECOND)
+        self.step(now)
+        self.step(now)
+        self.assertEqual(self.attempt(second)["status"], "unavailable")
+        self.mocks["channel_probe"].assert_called_once()
+        self.mocks["probe"].assert_not_called()
+
+    def test_a_channel_marked_terminated_is_never_looked_up(self) -> None:
+        self.make_bad()
+        with db.get_db() as conn:
+            availability.upsert_channel_identity(conn, CHANNEL)
+            conn.execute(
+                "UPDATE channel_identities SET designation = 'terminated' WHERE channel_id = ?",
+                (CHANNEL,),
+            )
+            conn.commit()
+        rid = self.start()
+        now = T0 + timedelta(hours=2)
+        self.step(now)
+        self.step(now)
+        self.assertEqual(self.attempt(rid)["status"], "unavailable")
+        self.mocks["channel_probe"].assert_not_called()
+        self.mocks["probe"].assert_not_called()
+
+    def test_a_reachable_channel_is_asked_about_once_a_day_not_once_a_video(self) -> None:
+        self.make_bad()
+        self.make_bad(SECOND)
+        now = T0 + timedelta(hours=2)
+        first = self.start()
+        self.step(now)
+        self.step(now)
+        self.assertEqual(self.attempt(first)["status"], "backing_up")
+        self.assertFalse(source_health._video_payload(VIDEO)["channel_gone"])
+        with db.get_db() as conn:
+            conn.execute("DELETE FROM source_redownloads")
+            conn.commit()
+        self.ta_video = {**self.ta_video, "media_url": f"/youtube/{CHANNEL}/{SECOND}.mp4"}
+        second = self.start(SECOND)
+        self.step(now + timedelta(hours=1))
+        self.step(now + timedelta(hours=1))
+        self.assertEqual(self.attempt(second)["status"], "backing_up")
+        self.mocks["channel_probe"].assert_called_once()
+        self.assertEqual(self.mocks["probe"].call_count, 2)
+
+        # A day later the stored answer is too old to rely on.
+        with db.get_db() as conn:
+            conn.execute("DELETE FROM source_redownloads")
+            conn.commit()
+        third = self.start(SECOND)
+        later = now + timedelta(hours=26)
+        self.step(later)
+        self.step(later)
+        self.assertEqual(self.attempt(third)["status"], "backing_up")
+        self.assertEqual(self.mocks["channel_probe"].call_count, 2)
+
+    def test_an_unclear_channel_answer_leaves_the_decision_to_the_video_check(self) -> None:
+        self.make_bad()
+        self.mocks["channel_probe"].return_value = {
+            "state": "unavailable_unknown", "reason_code": "generic",
+        }
+        rid = self.start()
+        now = T0 + timedelta(hours=2)
+        self.step(now)
+        self.step(now)
+        self.assertEqual(self.attempt(rid)["status"], "backing_up")
+        self.mocks["probe"].assert_called_once()
+
+    def test_a_channel_lookup_that_fails_waits_and_then_gives_up(self) -> None:
+        self.make_bad()
+        self.mocks["channel_probe"].side_effect = RuntimeError("yt-dlp crashed")
+        rid = self.start()
+        now = T0 + timedelta(hours=2)
+        self.step(now)
+        self.step(now)
+        self.assertEqual(self.attempt(rid)["status"], "queued")
+        for _ in range(2):
+            now += timedelta(minutes=31)
+            self.step(now)
+            self.step(now)
+        attempt = self.attempt(rid)
+        self.assertEqual(attempt["status"], "failed")
+        self.assertIn("channel is still online", attempt["error"])
+        self.mocks["probe"].assert_not_called()
+        self.mocks["request"].assert_not_called()
+        # A failed lookup is not evidence about the channel.
+        self.assertIsNone(self.channel_state())
+
     def test_a_transient_probe_failure_waits_and_then_gives_up(self) -> None:
         self.make_bad()
         self.mocks["probe"].return_value = {"state": "transient_failure"}
@@ -749,7 +908,7 @@ class RedownloadTests(SourceHealthTestCase):
             ("support", (False, "TubeArchivist v0.5.5 is older than 0.5.10", "v0.5.5"), "older"),
             ("video_none", None, "no longer lists"),
             ("channel", {"channel": {"channel_id": OTHER_CHANNEL}}, "different channel"),
-            ("path", {"channel": {"channel_id": CHANNEL}, "media_url": "elsewhere/x.mp4"}, "different path"),
+            ("path", {"channel": {"channel_id": CHANNEL}, "media_url": "/youtube/elsewhere/x.mp4"}, "different path"),
         ]
         for name, value, expected in cases:
             if name == "support":

@@ -556,9 +556,13 @@ Needs TubeArchivist 0.5.10 or newer and an admin `API_TOKEN`. Older versions
 get alerts only. **Re-download** on a flagged video does this, one video at a
 time:
 
-1. Checks with yt-dlp that the video is still online. If it is private,
-   removed, or otherwise gone, nothing else happens and the damaged file is
-   left exactly as it is.
+1. Checks with yt-dlp that the channel is still on YouTube, then that the
+   video is. A channel answer is reused for a day (a week when the channel is
+   gone), so many damaged videos in one channel cost one channel lookup, and a
+   channel marked terminated under **Health → Online availability** is never
+   looked up. If the channel is gone, or the video is private, removed, or
+   otherwise gone, nothing else happens and the damaged file is left exactly
+   as it is. Such videos are tagged "Channel gone from YouTube" in the list.
 2. Copies the damaged file to
    `SALVAGE_DIR/source-redownloads/<attempt>/` and verifies the copy by
    checksum. No free space for the copy means no re-download.

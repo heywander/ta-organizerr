@@ -30,9 +30,10 @@ import sqlite3
 import stat
 import struct
 import threading
+import urllib.parse
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from typing import Any
 
 import requests
@@ -1406,6 +1407,23 @@ def _ta_video_height(video: dict[str, Any]) -> int | None:
     return max(heights) if heights else None
 
 
+def _same_media_path(media_url: str, source_rel_path: str) -> bool:
+    """Whether TubeArchivist's ``media_url`` names the tracked source file.
+
+    The API reports ``<media root>/<channel ID>/<video ID>.mp4`` with the path
+    URL-quoted (for example ``/youtube/UC.../abc.mp4``), while the tracked path
+    is relative to the source folder. Only the trailing components that the
+    tracked path has are compared, so any media root is accepted.
+    """
+    wanted = PurePosixPath(source_rel_path).parts
+    reported = tuple(
+        part
+        for part in PurePosixPath(urllib.parse.unquote(media_url)).parts
+        if part != "/"
+    )
+    return bool(wanted) and reported[-len(wanted):] == wanted
+
+
 def _step_queued(row: dict[str, Any], now: datetime) -> None:
     video_id = row["video_id"]
     health = _health_row(video_id)
@@ -1455,10 +1473,22 @@ def _step_queued(row: dict[str, Any], now: datetime) -> None:
         )
         return
     media_url = video.get("media_url")
-    if isinstance(media_url, str) and media_url and media_url != health["source_rel_path"]:
+    if (
+        isinstance(media_url, str)
+        and media_url
+        and not _same_media_path(media_url, health["source_rel_path"])
+    ):
+        # Paths stay out of the stored reason, which is also sent in alerts.
+        log(
+            f"🩺 [SOURCE HEALTH] {video_id}: TubeArchivist reports the file at "
+            f"{urllib.parse.unquote(media_url)[:300]!r}; the damaged file is "
+            f"{health['source_rel_path']!r} inside the source folder."
+        )
         _finish(
             row, "blocked",
-            "TubeArchivist stores this video at a different path than the damaged file.", now,
+            "TubeArchivist stores this video at a different path than the damaged file. "
+            "Both paths are in the activity log.",
+            now,
         )
         return
     if row["trigger"] == "auto":
@@ -1483,15 +1513,126 @@ def _step_queued(row: dict[str, Any], now: datetime) -> None:
         conn.commit()
 
 
+# How long a stored "this channel is reachable" answer is trusted before the
+# channel is asked about again. A terminated answer is trusted for as long as
+# an unavailable video waits before it is retried.
+_CHANNEL_ACCESSIBLE_FRESH = timedelta(hours=24)
+
+
+def _stored_channel_state(channel_id: str) -> dict[str, Any] | None:
+    with get_db() as conn:
+        row = conn.execute(
+            "SELECT designation, current_state, current_reason_code, current_state_at "
+            "FROM channel_identities WHERE channel_id = ?",
+            (channel_id,),
+        ).fetchone()
+    return dict(row) if row is not None else None
+
+
+def channel_known_gone(stored: dict[str, Any] | None) -> bool:
+    """A channel an administrator marked terminated, or last seen terminated."""
+    return bool(
+        stored
+        and (
+            stored.get("designation") == "terminated"
+            or stored.get("current_state") == "terminated_explicit"
+        )
+    )
+
+
+def _channel_check(
+    channel_id: str, redownload_id: str, now: datetime
+) -> tuple[str, str | None, bool]:
+    """Is the channel still on YouTube? Returns (state, reason, pause).
+
+    A recent answer from the Online availability page, or from an earlier
+    re-download in the same channel, is reused, so many damaged videos in one
+    channel cost one channel lookup. A new answer is recorded with the other
+    availability evidence.
+    """
+    stored = _stored_channel_state(channel_id)
+    if stored is not None:
+        if stored["designation"] == "terminated":
+            return "terminated_explicit", "designated_terminated", False
+        try:
+            age = now - availability._parse_time(str(stored["current_state_at"]))
+        except (TypeError, ValueError):
+            age = None
+        if age is not None and age >= timedelta(0):
+            if (
+                stored["current_state"] == "terminated_explicit"
+                and age <= timedelta(days=SOURCE_HEALTH_UNAVAILABLE_RETRY_DAYS)
+            ):
+                return "terminated_explicit", stored["current_reason_code"], False
+            if stored["current_state"] == "accessible" and age <= _CHANNEL_ACCESSIBLE_FRESH:
+                return "accessible", stored["current_reason_code"], False
+    try:
+        result = availability.probe("channel", channel_id)
+    except Exception as exc:  # noqa: BLE001 — a probe crash is a transient failure
+        return "transient_failure", exc.__class__.__name__, False
+    state = str(result.get("state") or "unavailable_unknown")
+    pause = bool(result.get("pause"))
+    if state != "transient_failure" and not pause:
+        try:
+            availability.record_observation(
+                f"source-health:{redownload_id}", "channel", channel_id, channel_id,
+                result, observed_at=_ts(now),
+            )
+        except Exception as exc:  # noqa: BLE001 — the answer still stands unrecorded
+            log(f"⚠️ [SOURCE HEALTH] Could not record the channel check for {channel_id}: {exc}")
+    return state, result.get("reason_code"), pause
+
+
+def _retry_online_check(
+    row: dict[str, Any], now: datetime, state: str, reason: Any, pause: bool, subject: str
+) -> None:
+    """The lookup did not give an answer: wait and ask again, a few times."""
+    attempts = (row["attempts"] or 0) + 1
+    if attempts >= _MAX_STEP_ATTEMPTS:
+        _finish(
+            row, "failed",
+            f"Could not find out whether the {subject} is still online.", now,
+            attempts=attempts, availability_state=state, availability_reason=reason,
+        )
+        return
+    delay = timedelta(hours=6) if pause else timedelta(minutes=30)
+    with get_db() as conn:
+        _update(
+            conn, row["redownload_id"], "probing", now,
+            status="queued", attempts=attempts, not_before=_ts(now + delay),
+            availability_state=state, availability_reason=reason,
+        )
+        conn.commit()
+
+
 def _step_probing(row: dict[str, Any], now: datetime) -> None:
     health = _health_row(row["video_id"])
     if health is None:
         _finish(row, "blocked", "This video is no longer tracked.", now)
         return
-    try:
-        result = availability._rate_limited_video_probe(
-            row["video_id"], health["channel_dir"] or ""
+    channel_id = health["channel_dir"] or ""
+    # The channel first: when it is gone from YouTube, none of its videos can
+    # be downloaded again, and there is no point asking about each one.
+    if availability._CHANNEL_ID_RE.fullmatch(channel_id):
+        channel_state, channel_reason, channel_pause = _channel_check(
+            channel_id, row["redownload_id"], now
         )
+        if channel_state == "terminated_explicit":
+            _finish(
+                row, "unavailable",
+                "The channel is no longer on YouTube, so this video cannot be downloaded "
+                "again. The damaged file was left untouched.",
+                now, availability_state="channel_terminated",
+                availability_reason=channel_reason,
+            )
+            return
+        if channel_state == "transient_failure" or channel_pause:
+            _retry_online_check(
+                row, now, "transient_failure", channel_reason, channel_pause, "channel"
+            )
+            return
+    try:
+        result = availability._rate_limited_video_probe(row["video_id"], channel_id)
     except Exception as exc:  # noqa: BLE001 — a probe crash is a transient failure
         result = {"state": "transient_failure", "reason_code": exc.__class__.__name__}
     state = str(result.get("state") or "unavailable_unknown")
@@ -1505,22 +1646,7 @@ def _step_probing(row: dict[str, Any], now: datetime) -> None:
             conn.commit()
         return
     if state == "transient_failure" or result.get("pause"):
-        attempts = (row["attempts"] or 0) + 1
-        if attempts >= _MAX_STEP_ATTEMPTS:
-            _finish(
-                row, "failed",
-                "Could not find out whether the video is still online.", now,
-                attempts=attempts, availability_state=state, availability_reason=reason,
-            )
-            return
-        delay = timedelta(hours=6) if result.get("pause") else timedelta(minutes=30)
-        with get_db() as conn:
-            _update(
-                conn, row["redownload_id"], "probing", now,
-                status="queued", attempts=attempts, not_before=_ts(now + delay),
-                availability_state=state, availability_reason=reason,
-            )
-            conn.commit()
+        _retry_online_check(row, now, state, reason, bool(result.get("pause")), "video")
         return
     # Gone, private, removed, restricted: the damaged copy is the only copy.
     _finish(
@@ -2449,6 +2575,12 @@ def _row_payload(
         "deep_checked_at": row["deep_checked_at"],
         "deep_pending": bool(row["deep_requested_at"]),
         "channel_check": bool(row["deep_requested_at"] and row["deep_batch"]),
+        "channel_gone": channel_known_gone(
+            {
+                "designation": row["channel_designation"],
+                "current_state": row["channel_state"],
+            }
+        ),
         "findings": _json(row["findings_json"], []),
         "redownload": _public_redownload(latest) if latest is not None else None,
         "backup_redownload_id": backup["redownload_id"] if backup is not None else None,
@@ -2513,8 +2645,11 @@ def list_videos(
             f"SELECT COUNT(*) FROM source_health h WHERE {where}", params
         ).fetchone()[0]
         rows = conn.execute(
-            "SELECT h.*, v.title AS title, v.channel AS channel FROM source_health h "
-            f"LEFT JOIN videos v ON v.video_id = h.video_id WHERE {where} "
+            "SELECT h.*, v.title AS title, v.channel AS channel, "
+            "ci.designation AS channel_designation, ci.current_state AS channel_state "
+            "FROM source_health h "
+            "LEFT JOIN videos v ON v.video_id = h.video_id "
+            f"LEFT JOIN channel_identities ci ON ci.channel_id = h.channel_dir WHERE {where} "
             f"ORDER BY {_LIST_ORDER} LIMIT ? OFFSET ?",
             (*params, per_page, (page - 1) * per_page),
         ).fetchall()
@@ -2533,8 +2668,12 @@ def _video_payload(video_id: str) -> dict[str, Any]:
     supported, _reason, _version = ta_api.redownload_support()
     with get_db() as conn:
         row = conn.execute(
-            "SELECT h.*, v.title AS title, v.channel AS channel FROM source_health h "
-            "LEFT JOIN videos v ON v.video_id = h.video_id WHERE h.video_id = ?",
+            "SELECT h.*, v.title AS title, v.channel AS channel, "
+            "ci.designation AS channel_designation, ci.current_state AS channel_state "
+            "FROM source_health h "
+            "LEFT JOIN videos v ON v.video_id = h.video_id "
+            "LEFT JOIN channel_identities ci ON ci.channel_id = h.channel_dir "
+            "WHERE h.video_id = ?",
             (video_id,),
         ).fetchone()
         if row is None:

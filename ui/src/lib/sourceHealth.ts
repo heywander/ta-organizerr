@@ -33,6 +33,8 @@ export type SourceHealthVideo = {
     deep_checked_at?: string | null;
     deep_pending: boolean;
     channel_check: boolean;
+    /** The video's channel is marked, or was last seen, as gone from YouTube. */
+    channel_gone: boolean;
     findings: string[];
     redownload: SourceRedownload | null;
     backup_redownload_id?: string | null;

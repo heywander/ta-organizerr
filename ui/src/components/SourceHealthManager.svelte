@@ -344,9 +344,12 @@
         // A dismissed video is out of the way on purpose; offer to bring it back first.
         if (video.dismissed) actions.push("dismiss");
         if (attempt?.status === "needs_review") actions.push("accept");
-        if (video.can_redownload) actions.push("redownload");
+        // With the channel gone from YouTube a re-download cannot work, so it
+        // is not offered as the main button; it stays reachable under More.
+        if (video.can_redownload && !video.channel_gone) actions.push("redownload");
         if (attempt?.status === "queued") actions.push("withdraw");
         if (!attempt?.active) actions.push("recheck");
+        if (video.can_redownload && video.channel_gone) actions.push("redownload");
         if (video.backup_redownload_id && !attempt?.active && attempt?.status !== "needs_review")
             actions.push("deleteBackup");
         if (!video.dismissed) actions.push("dismiss");
@@ -474,8 +477,9 @@
             </p>
             <p>
                 Re-download asks TubeArchivist to fetch the video again. TubeSorter first checks
-                the video is still online and keeps a copy of the damaged file. The copy is
-                deleted only after the new file passes a full check.
+                that the channel, and then the video, is still on YouTube, and keeps a copy of
+                the damaged file. The copy is deleted only after the new file passes a full
+                check.
             </p>
         </svelte:fragment>
     </PageHeader>
@@ -637,6 +641,14 @@
                                 </span>
                                 {#if video.state === "bad" && video.confirmed}
                                     <span class="tag">Confirmed twice</span>
+                                {/if}
+                                {#if video.channel_gone}
+                                    <span
+                                        class="tag tag--warn"
+                                        title="This channel is marked, or was last seen, as terminated. Its videos cannot be downloaded again."
+                                    >
+                                        Channel gone from YouTube
+                                    </span>
                                 {/if}
                                 {#if video.deep_pending}
                                     <span class="tag">
