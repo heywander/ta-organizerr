@@ -1,8 +1,13 @@
-"""Durable, guarded UNTRUNC repairs for recovered-channel media.
+"""Durable, guarded repairs for recovered-channel media.
 
-UNTRUNC always writes a private candidate under ``SALVAGE_DIR``.  Replacing a
-source file is a separate, checksum-bound action that first creates and
-verifies a permanent backup.  Target/Hidden trees are never mutated here.
+Two methods produce a candidate: UNTRUNC rebuilds a broken file's structure
+from a healthy reference video, and the damage cut (:mod:`damage_cut`) removes
+the stretches that cannot be decoded and joins the rest.
+
+Either way the candidate is written privately under ``SALVAGE_DIR``.
+Replacing a source file is a separate, checksum-bound action that first
+creates and verifies a permanent backup.  Target/Hidden trees are never
+mutated here.
 """
 from __future__ import annotations
 
@@ -32,7 +37,7 @@ from .config import (
     UNTRUNC_MAX_OUTPUT_BYTES,
 )
 from .db import get_db
-from . import salvage
+from . import damage_cut, salvage
 from .logging_util import log
 from .media_reservations import (
     MediaReservation,
@@ -54,6 +59,7 @@ _LOG_LIMIT = 80
 _LOG_LINE_LIMIT = 1000
 _FREE_RESERVE = 64 * 1024 * 1024
 _TOKEN_TTL = 10 * 60
+METHODS = {"untrunc", "cut"}
 
 
 def _subprocess_env() -> dict[str, str]:
@@ -294,6 +300,11 @@ def ranked_references(case_id: str, damaged_item_id: str) -> dict[str, Any]:
     }
 
 
+def _method(row: Any) -> str:
+    value = row["method"] if "method" in row.keys() else None
+    return value if value in METHODS else "untrunc"
+
+
 def _public(row: Any) -> dict[str, Any]:
     before = _decode(row["before_json"], None)
     after = _decode(row["after_json"], None)
@@ -303,7 +314,8 @@ def _public(row: Any) -> dict[str, Any]:
     return {
         "repair_id": row["repair_id"], "case_id": row["case_id"],
         "damaged_item_id": row["damaged_item_id"],
-        "reference_item_id": row["reference_item_id"],
+        "reference_item_id": row["reference_item_id"] or None,
+        "method": _method(row),
         "reference_video_id": (
             row["reference_video_id"] if "reference_video_id" in row.keys() else None
         ),
@@ -378,10 +390,18 @@ def _event(conn: Any, case_id: str, event: str, *, actor: str | None = None,
     )
 
 
-def start_repair(case_id: str, damaged_item_id: str, reference_item_id: str,
-                 *, actor: str) -> dict[str, Any]:
-    if (not isinstance(damaged_item_id, str) or not damaged_item_id
-            or not isinstance(reference_item_id, str) or not reference_item_id):
+def start_repair(case_id: str, damaged_item_id: str, reference_item_id: str | None = None,
+                 *, actor: str, method: str = "untrunc") -> dict[str, Any]:
+    if method not in METHODS:
+        raise ReferenceRepairError("Unknown repair method")
+    cut = method == "cut"
+    if not isinstance(damaged_item_id, str) or not damaged_item_id:
+        raise ReferenceRepairError("damaged_item_id must be a database item ID")
+    if cut:
+        if reference_item_id:
+            raise ReferenceRepairError("Cutting out damage does not use a reference")
+        reference_item_id = ""
+    elif not isinstance(reference_item_id, str) or not reference_item_id:
         raise ReferenceRepairError(
             "damaged_item_id and reference_item_id must be database item IDs"
         )
@@ -390,25 +410,31 @@ def start_repair(case_id: str, damaged_item_id: str, reference_item_id: str,
     with get_db() as conn:
         conn.execute("BEGIN IMMEDIATE")
         case, damaged = _case_and_item(conn, case_id, damaged_item_id)
-        _case2, reference = _case_and_item(conn, case_id, reference_item_id)
         if (damaged["inspection_status"] != "completed"
                 or damaged["health_tier"] not in {"serious", "inconclusive"}):
             raise ReferenceRepairError("Damaged media is not in Needs closer review", 409)
         if not isinstance(damaged["sha256"], str):
             raise ReferenceRepairError("Damaged media is missing its inspection checksum", 409)
-        if reference["inspection_status"] != "completed" or reference["health_tier"] not in {"clear", "minimal"}:
-            raise ReferenceRepairError("Reference must be a completed Likely usable video", 409)
-        if not isinstance(reference["sha256"], str):
-            raise ReferenceRepairError("Reference is missing its inspection checksum", 409)
-        if reference["video_id"] == damaged["video_id"]:
-            raise ReferenceRepairError(
-                "An exact-ID alternate copy belongs in reconciliation, not structural reference repair",
-                409,
-            )
+        if cut:
+            if Path(damaged["source_path"]).suffix.lower() not in damage_cut.MUXERS:
+                raise ReferenceRepairError(
+                    "Cutting out damage supports MP4, MOV, M4V, and 3GP files only", 409
+                )
+        else:
+            _case2, reference = _case_and_item(conn, case_id, reference_item_id)
+            if reference["inspection_status"] != "completed" or reference["health_tier"] not in {"clear", "minimal"}:
+                raise ReferenceRepairError("Reference must be a completed Likely usable video", 409)
+            if not isinstance(reference["sha256"], str):
+                raise ReferenceRepairError("Reference is missing its inspection checksum", 409)
+            if reference["video_id"] == damaged["video_id"]:
+                raise ReferenceRepairError(
+                    "An exact-ID alternate copy belongs in reconciliation, not structural reference repair",
+                    409,
+                )
         if conn.execute(
             "SELECT 1 FROM recovered_media_repairs WHERE status IN ('queued','running','cancelling','adopting','restoring')"
         ).fetchone():
-            raise ReferenceRepairError("Another UNTRUNC repair is already active", 409)
+            raise ReferenceRepairError("Another repair is already active", 409)
         if conn.execute(
             "SELECT 1 FROM recovered_channel_jobs WHERE case_id = ? AND status IN ('queued','running','cancelling')",
             (case_id,),
@@ -418,14 +444,15 @@ def start_repair(case_id: str, damaged_item_id: str, reference_item_id: str,
         conn.execute(
             """
             INSERT INTO recovered_media_repairs
-                (repair_id,case_id,damaged_item_id,reference_item_id,status,phase,created_by)
-            VALUES (?,?,?,?, 'queued','queued',?)
+                (repair_id,case_id,damaged_item_id,reference_item_id,method,status,phase,created_by)
+            VALUES (?,?,?,?,?, 'queued','queued',?)
             """,
-            (repair_id, case_id, damaged_item_id, reference_item_id, actor),
+            (repair_id, case_id, damaged_item_id, reference_item_id, method, actor),
         )
         _event(conn, case_id, "reference_repair_started", actor=actor,
                item_id=damaged_item_id,
-               details={"repair_id": repair_id, "reference_item_id": reference_item_id})
+               details={"repair_id": repair_id, "method": method,
+                        "reference_item_id": reference_item_id or None})
         conn.commit()
     _launch(repair_id)
     return get_repair(case_id, repair_id)
@@ -441,7 +468,10 @@ def retry_repair(case_id: str, repair_id: str, *, actor: str) -> dict[str, Any]:
         raise ReferenceRepairError("Reference repair not found", 404)
     if row["status"] not in {"failed", "cancelled", "interrupted"}:
         raise ReferenceRepairError("Only failed, cancelled, or interrupted repairs can be retried", 409)
-    return start_repair(case_id, row["damaged_item_id"], row["reference_item_id"], actor=actor)
+    return start_repair(
+        case_id, row["damaged_item_id"], row["reference_item_id"] or None,
+        actor=actor, method=_method(row),
+    )
 
 
 def cancel_repair(case_id: str, repair_id: str, *, actor: str) -> dict[str, Any]:
@@ -613,15 +643,19 @@ def _inspect_fd(fd: int, suffix: str, *, timeout: float = 300,
     format_data = payload.get("format") if isinstance(payload.get("format"), dict) else {}
     duration = _float(format_data.get("duration"))
     decode = _run_capture(
-        ["ffmpeg", "-hide_banner", "-nostdin", "-v", "error", "-f", _DEMUXERS[suffix],
+        ["ffmpeg", "-hide_banner", "-nostdin", *damage_cut.STRICT_LOG_FLAGS,
+         "-f", _DEMUXERS[suffix],
          "-i", proc_path, "-map", "0:v?", "-map", "0:a?", "-progress", "pipe:1",
-         "-nostats", "-f", "null", "-"],
+         "-f", "null", "-"],
         pass_fds=(fd,), timeout=timeout, cancel=cancel,
     )
-    warnings = _bounded_lines(b"", decode.stderr)
-    # FFmpeg exits 0 after skipping over damaged frames, so its exit status
-    # alone says nothing about damage. A decode is clean only when it also
-    # reported no errors.
+    # FFmpeg exits 0 after skipping over damaged frames, and it can hide a
+    # broken picture without calling it an error, so neither its exit status
+    # nor its error-level log alone says anything about damage. A decode is
+    # clean only when no line of the labelled log reports damage.
+    warnings = [
+        line[:_LOG_LINE_LIMIT] for line in damage_cut.damage_lines(decode.stderr)
+    ][-_LOG_LIMIT:]
     decode_clean = decode.returncode == 0 and not warnings
     seekable: bool | None = None
     if duration and duration > 1:
@@ -698,6 +732,104 @@ def _compare(before: dict[str, Any], after: dict[str, Any]) -> str:
     return "uncertain"
 
 
+def _ffmpeg_version() -> str:
+    try:
+        result = subprocess.run(
+            ["ffmpeg", "-hide_banner", "-version"], stdin=subprocess.DEVNULL,
+            stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+            timeout=10, check=False, text=True, env=_subprocess_env(),
+        )
+    except (OSError, subprocess.SubprocessError):
+        return "unavailable"
+    lines = (result.stdout or "").splitlines()
+    return (lines[0] if lines else "unknown").split(" Copyright")[0].strip()[:200]
+
+
+def _run_cut(repair_id: str, runtime: _Runtime, *, damaged_fd: int, damaged_link: Path,
+             job_dir: Path, partial: Path, suffix: str, max_output: int) -> dict[str, Any]:
+    """Cut the damaged stretches out of the source into ``partial``."""
+    last_write = 0.0
+    last_phase = ""
+
+    def progress(phase: str, fraction: float) -> None:
+        nonlocal last_write, last_phase
+        now = time.monotonic()
+        if phase == last_phase and now - last_write < 1.0:
+            return
+        last_write, last_phase = now, phase
+        # Finding the damage is nearly all of the work; joining is a copy.
+        span = (10.0, 80.0) if phase != "joining clean stretches" else (80.0, 90.0)
+        value = span[0] + (span[1] - span[0]) * fraction
+        with get_db() as conn:
+            conn.execute(
+                "UPDATE recovered_media_repairs SET phase=?,progress=? WHERE repair_id=? AND status='running'",
+                (phase, round(value, 1), repair_id),
+            )
+            conn.commit()
+
+    def watch() -> None:
+        try:
+            current_size = partial.stat().st_size
+        except FileNotFoundError:
+            current_size = 0
+        if current_size > max_output:
+            raise damage_cut.CutError("The joined copy exceeded its safety limit")
+        if shutil.disk_usage(job_dir).free < _FREE_RESERVE:
+            raise damage_cut.CutError("The cut stopped to preserve free disk space")
+
+    try:
+        return damage_cut.cut_damage(
+            source_name=damaged_link.name, job_dir=job_dir, output=partial,
+            suffix=suffix, pass_fds=(damaged_fd,),
+            deadline=time.monotonic() + UNTRUNC_JOB_TIMEOUT_SECONDS,
+            env=_subprocess_env(), cancel=runtime.cancel,
+            progress=progress, watch=watch,
+        )
+    except damage_cut.CutCancelled:
+        raise RepairCancelled("Repair cancelled") from None
+    except damage_cut.CutError as exc:
+        raise ReferenceRepairError(str(exc), 422) from None
+
+
+def _compare_cut(before: dict[str, Any], after: dict[str, Any],
+                 summary: dict[str, Any]) -> str:
+    """Judge a damage cut, which is shorter than its original by design."""
+    if not after.get("probeable"):
+        return "worse"
+    before_types = [item.get("type") for item in before.get("streams") or [] if not item.get("attached_pic")]
+    after_types = [item.get("type") for item in after.get("streams") or [] if not item.get("attached_pic")]
+    if any(kind not in after_types for kind in before_types):
+        return "worse"
+    kept = summary.get("kept_seconds")
+    length = after.get("duration_seconds")
+    whole = (
+        isinstance(kept, (int, float)) and isinstance(length, (int, float))
+        and abs(length - kept) <= max(2.0, kept * 0.02)
+    )
+    if after.get("decode_clean") and whole and not summary.get("unlocated"):
+        return "better"
+    return "uncertain"
+
+
+def _cut_log(summary: dict[str, Any]) -> list[str]:
+    def clock(seconds: float) -> str:
+        whole = int(seconds)
+        return f"{whole // 3600}:{whole % 3600 // 60:02d}:{whole % 60:02d}"
+
+    lines = [
+        f"Kept {clock(summary['kept_seconds'])} of {clock(summary['source_seconds'])}; "
+        f"removed {summary['removed_count']} damaged stretch(es) "
+        f"totalling {summary['removed_seconds']:.1f} s"
+    ]
+    lines.extend(
+        f"Removed {clock(entry['start'])} to {clock(entry['end'])}"
+        for entry in summary["removed"][:_LOG_LIMIT - 2]
+    )
+    if summary.get("unlocated"):
+        lines.append("Some damage could not be pinned to one stretch and was left in")
+    return lines
+
+
 def _run_worker(repair_id: str) -> None:
     runtime = _runtimes[repair_id]
     damaged_fd = reference_fd = -1
@@ -707,7 +839,6 @@ def _run_worker(repair_id: str) -> None:
     final: Path | None = None
     completed = False
     try:
-        tool_version = _tool_version()
         with get_db() as conn:
             conn.execute("BEGIN IMMEDIATE")
             row = conn.execute("SELECT * FROM recovered_media_repairs WHERE repair_id=?", (repair_id,)).fetchone()
@@ -717,8 +848,13 @@ def _run_worker(repair_id: str) -> None:
                 raise RepairCancelled("Repair cancelled")
             if row["status"] != "queued":
                 return
+            cut = _method(row) == "cut"
+            label = "The damage cut" if cut else "UNTRUNC"
+            tool_version = _ffmpeg_version() if cut else _tool_version()
             case, damaged = _case_and_item(conn, row["case_id"], row["damaged_item_id"])
-            _case2, reference = _case_and_item(conn, row["case_id"], row["reference_item_id"])
+            reference = None if cut else _case_and_item(
+                conn, row["case_id"], row["reference_item_id"]
+            )[1]
             cursor = conn.execute(
                 """UPDATE recovered_media_repairs
                    SET status='running',phase='validating',progress=1,started_at=?,tool_version=?
@@ -729,22 +865,29 @@ def _run_worker(repair_id: str) -> None:
                 raise RepairCancelled("Repair cancelled before it started")
             conn.commit()
         damaged_fd, damaged_path, damaged_stat = _open_item(case, damaged)
-        reference_fd, reference_path, reference_stat = _open_item(case, reference)
-        if media_identity(damaged_stat) == media_identity(reference_stat):
-            raise ReferenceRepairError("Damaged media and reference resolve to the same file", 409)
+        if not cut:
+            reference_fd, reference_path, reference_stat = _open_item(case, reference)
+            if media_identity(damaged_stat) == media_identity(reference_stat):
+                raise ReferenceRepairError("Damaged media and reference resolve to the same file", 409)
         if damaged_stat.st_nlink != 1:
             raise ReferenceRepairError(
                 "Damaged source has hard-link aliases; replacement is blocked", 409
             )
-        runtime.reservation = reserve_media(
-            (media_identity(damaged_stat), media_identity(reference_stat)),
-            paths=(damaged_path, reference_path), owner=f"UNTRUNC repair {repair_id}",
-        )
+        if cut:
+            runtime.reservation = reserve_media(
+                (media_identity(damaged_stat),),
+                paths=(damaged_path,), owner=f"Damage cut {repair_id}",
+            )
+        else:
+            runtime.reservation = reserve_media(
+                (media_identity(damaged_stat), media_identity(reference_stat)),
+                paths=(damaged_path, reference_path), owner=f"UNTRUNC repair {repair_id}",
+            )
         damaged_hash = _hash_fd(damaged_fd)
-        reference_hash = _hash_fd(reference_fd)
+        reference_hash = None if cut else _hash_fd(reference_fd)
         if damaged_hash != damaged["sha256"]:
             raise ReferenceRepairError("Damaged bytes changed since completed inspection", 409)
-        if reference_hash != reference["sha256"]:
+        if not cut and reference_hash != reference["sha256"]:
             raise ReferenceRepairError("Reference bytes changed since its completed inspection", 409)
         # Always normalize a fresh before-report. Older salvage diagnoses do
         # not carry the probeable/decode fields used by comparison.
@@ -762,73 +905,94 @@ def _run_worker(repair_id: str) -> None:
             raise ReferenceRepairError("Insufficient storage for a repair candidate", 507)
         # Upstream derives media details from filename suffixes. These private
         # links resolve through inherited child descriptors and never expose a
-        # mutable archive pathname to UNTRUNC.
-        reference_link = job_dir / f"reference{reference_path.suffix.lower()}"
+        # mutable archive pathname to the repair tool.
         damaged_link = job_dir / f"damaged{damaged_path.suffix.lower()}"
-        os.symlink(f"/proc/self/fd/{reference_fd}", reference_link)
         os.symlink(f"/proc/self/fd/{damaged_fd}", damaged_link)
-        command = [UNTRUNC_BINARY, "-n", "-dst", str(partial),
-                   str(reference_link), str(damaged_link)]
+        if not cut:
+            reference_link = job_dir / f"reference{reference_path.suffix.lower()}"
+            os.symlink(f"/proc/self/fd/{reference_fd}", reference_link)
         with get_db() as conn:
             conn.execute(
-                "UPDATE recovered_media_repairs SET phase='repairing',progress=10,source_sha256=?,reference_sha256=?,source_fingerprint_json=?,reference_fingerprint_json=?,before_json=? WHERE repair_id=?",
-                (damaged_hash, reference_hash, _json(_fingerprint(damaged_stat)),
-                 _json(_fingerprint(reference_stat)), _json(before_source), repair_id),
+                "UPDATE recovered_media_repairs SET phase=?,progress=10,source_sha256=?,reference_sha256=?,source_fingerprint_json=?,reference_fingerprint_json=?,before_json=? WHERE repair_id=?",
+                ("finding damage" if cut else "repairing", damaged_hash, reference_hash,
+                 _json(_fingerprint(damaged_stat)),
+                 None if cut else _json(_fingerprint(reference_stat)),
+                 _json(before_source), repair_id),
             )
             conn.commit()
-        with tempfile.TemporaryFile() as stdout, tempfile.TemporaryFile() as stderr:
-            try:
-                process = subprocess.Popen(
-                    command, stdin=subprocess.DEVNULL, stdout=stdout, stderr=stderr,
-                    pass_fds=(damaged_fd, reference_fd), start_new_session=True,
-                    cwd=str(job_dir), env=_subprocess_env(),
-                )
-            except OSError as exc:
-                raise ReferenceRepairError(f"UNTRUNC could not start: {exc}", 503) from None
-            runtime.process = process
-            deadline = time.monotonic() + UNTRUNC_JOB_TIMEOUT_SECONDS
-            try:
-                while process.poll() is None:
-                    if runtime.cancel.is_set():
-                        raise RepairCancelled("Repair cancelled")
-                    if time.monotonic() >= deadline:
-                        raise ReferenceRepairError("UNTRUNC exceeded its configured time limit", 504)
-                    try:
-                        current_size = partial.stat().st_size
-                    except FileNotFoundError:
-                        current_size = 0
-                    if current_size > max_output:
-                        raise ReferenceRepairError("UNTRUNC output exceeded its safety limit", 507)
-                    if shutil.disk_usage(job_dir).free < _FREE_RESERVE:
-                        raise ReferenceRepairError("UNTRUNC stopped to preserve free disk space", 507)
-                    for stream in (stdout, stderr):
-                        if os.fstat(stream.fileno()).st_size > 1024 * 1024:
-                            stream.seek(0)
-                            stream.truncate(0)
-                    time.sleep(0.2)
-                returncode = process.wait(timeout=3)
-            except Exception:
-                if process.poll() is None:
-                    try: os.killpg(process.pid, signal.SIGTERM)
-                    except OSError: pass
-                    try: process.wait(timeout=3)
-                    except subprocess.TimeoutExpired:
-                        try: os.killpg(process.pid, signal.SIGKILL)
+        cut_summary: dict[str, Any] | None = None
+        if cut:
+            cut_summary = _run_cut(
+                repair_id, runtime, damaged_fd=damaged_fd, damaged_link=damaged_link,
+                job_dir=job_dir, partial=partial, suffix=suffix, max_output=max_output,
+            )
+            logs = _cut_log(cut_summary)
+        else:
+            command = [UNTRUNC_BINARY, "-n", "-dst", str(partial),
+                       str(reference_link), str(damaged_link)]
+            with tempfile.TemporaryFile() as stdout, tempfile.TemporaryFile() as stderr:
+                try:
+                    process = subprocess.Popen(
+                        command, stdin=subprocess.DEVNULL, stdout=stdout, stderr=stderr,
+                        pass_fds=(damaged_fd, reference_fd), start_new_session=True,
+                        cwd=str(job_dir), env=_subprocess_env(),
+                    )
+                except OSError as exc:
+                    raise ReferenceRepairError(f"UNTRUNC could not start: {exc}", 503) from None
+                runtime.process = process
+                deadline = time.monotonic() + UNTRUNC_JOB_TIMEOUT_SECONDS
+                try:
+                    while process.poll() is None:
+                        if runtime.cancel.is_set():
+                            raise RepairCancelled("Repair cancelled")
+                        if time.monotonic() >= deadline:
+                            raise ReferenceRepairError("UNTRUNC exceeded its configured time limit", 504)
+                        try:
+                            current_size = partial.stat().st_size
+                        except FileNotFoundError:
+                            current_size = 0
+                        if current_size > max_output:
+                            raise ReferenceRepairError("UNTRUNC output exceeded its safety limit", 507)
+                        if shutil.disk_usage(job_dir).free < _FREE_RESERVE:
+                            raise ReferenceRepairError("UNTRUNC stopped to preserve free disk space", 507)
+                        for stream in (stdout, stderr):
+                            if os.fstat(stream.fileno()).st_size > 1024 * 1024:
+                                stream.seek(0)
+                                stream.truncate(0)
+                        time.sleep(0.2)
+                    returncode = process.wait(timeout=3)
+                except Exception:
+                    if process.poll() is None:
+                        try: os.killpg(process.pid, signal.SIGTERM)
                         except OSError: pass
-                        process.wait(timeout=3)
-                raise
-            runtime.process = None
-            stdout.seek(0); stderr.seek(0)
-            logs = _bounded_lines(stdout.read(1024 * 1024), stderr.read(1024 * 1024))
-        if returncode != 0:
-            raise ReferenceRepairError(logs[-1] if logs else f"UNTRUNC exited with status {returncode}", 422)
+                        try: process.wait(timeout=3)
+                        except subprocess.TimeoutExpired:
+                            try: os.killpg(process.pid, signal.SIGKILL)
+                            except OSError: pass
+                            process.wait(timeout=3)
+                    raise
+                runtime.process = None
+                stdout.seek(0); stderr.seek(0)
+                logs = _bounded_lines(stdout.read(1024 * 1024), stderr.read(1024 * 1024))
+            if returncode != 0:
+                raise ReferenceRepairError(logs[-1] if logs else f"UNTRUNC exited with status {returncode}", 422)
         if _hash_fd(damaged_fd) != damaged_hash:
-            raise ReferenceRepairError("Damaged source changed while UNTRUNC was running", 409)
-        if _hash_fd(reference_fd) != reference_hash:
+            raise ReferenceRepairError(f"Damaged source changed while {label} was running", 409)
+        if not cut and _hash_fd(reference_fd) != reference_hash:
             raise ReferenceRepairError("Reference changed while UNTRUNC was running", 409)
-        out_stat = os.lstat(partial)
+        try:
+            out_stat = os.lstat(partial)
+        except FileNotFoundError:
+            raise ReferenceRepairError(f"{label} did not create a candidate", 422) from None
         if not stat.S_ISREG(out_stat.st_mode) or out_stat.st_size <= 0 or out_stat.st_size > max_output:
-            raise ReferenceRepairError("UNTRUNC did not create a valid non-empty candidate", 422)
+            raise ReferenceRepairError(f"{label} did not create a valid non-empty candidate", 422)
+        if cut:
+            with get_db() as conn:
+                conn.execute(
+                    "UPDATE recovered_media_repairs SET phase='checking the result',progress=90 WHERE repair_id=? AND status='running'",
+                    (repair_id,),
+                )
+                conn.commit()
         os.replace(partial, final)
         output_fd = os.open(final, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0))
         try:
@@ -842,15 +1006,20 @@ def _run_worker(repair_id: str) -> None:
         job_dir_fd = os.open(job_dir, os.O_RDONLY | getattr(os, "O_DIRECTORY", 0))
         try: os.fsync(job_dir_fd)
         finally: os.close(job_dir_fd)
-        reference_link.unlink(missing_ok=True)
+        if reference_link is not None:
+            reference_link.unlink(missing_ok=True)
         damaged_link.unlink(missing_ok=True)
         if not after.get("probeable"):
             final.unlink(missing_ok=True)
-            raise ReferenceRepairError("UNTRUNC output contains no probeable audio or video streams", 422)
+            raise ReferenceRepairError(f"{label} output contains no probeable audio or video streams", 422)
         if after["sha256"] in {damaged_hash, reference_hash}:
             final.unlink(missing_ok=True)
-            raise ReferenceRepairError("UNTRUNC output is only an unchanged input copy", 422)
-        assessment = _compare(before_source, after)
+            raise ReferenceRepairError(f"{label} output is only an unchanged input copy", 422)
+        if cut_summary is not None:
+            after["cut"] = cut_summary
+            assessment = _compare_cut(before_source, after, cut_summary)
+        else:
+            assessment = _compare(before_source, after)
         if runtime.cancel.is_set():
             raise RepairCancelled("Repair cancelled")
         with get_db() as conn:
@@ -864,7 +1033,8 @@ def _run_worker(repair_id: str) -> None:
                 raise RepairCancelled("Repair was cancelled before candidate publication")
             _event(conn, row["case_id"], "reference_repair_completed",
                    item_id=row["damaged_item_id"],
-                   details={"repair_id": repair_id, "assessment": assessment})
+                   details={"repair_id": repair_id, "assessment": assessment,
+                            "method": "cut" if cut else "untrunc"})
             conn.commit()
         completed = True
     except RepairCancelled as exc:
@@ -1451,6 +1621,7 @@ def recover_interrupted_repairs(repair_id: str | None = None) -> None:
                         "candidate.mp4", "candidate.mov", "candidate.m4v", "candidate.3gp",
                         "reference.mp4", "reference.mov", "reference.m4v", "reference.3gp",
                         "damaged.mp4", "damaged.mov", "damaged.m4v", "damaged.3gp",
+                        *damage_cut.WORK_FILES,
                     ):
                         try: (job_dir / name).unlink(missing_ok=True)
                         except OSError: pass

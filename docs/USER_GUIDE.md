@@ -17,7 +17,7 @@ detail behind each feature see the [README reference](../README.md#operations).
   - [Files TubeArchivist does not know about](#files-tubearchivist-does-not-know-about)
   - [Rebuild a channel whose names were lost](#rebuild-a-channel-whose-names-were-lost)
   - [Find lost names in the Wayback Machine](#find-lost-names-in-the-wayback-machine)
-  - [Repair a damaged video using a healthy one](#repair-a-damaged-video-using-a-healthy-one)
+  - [Repair a damaged video](#repair-a-damaged-video)
   - [Salvage a damaged file](#salvage-a-damaged-file)
   - [Clean up leftovers](#clean-up-leftovers)
 - [Maintenance](#maintenance)
@@ -281,36 +281,67 @@ Good to know:
 - If Wayback is offline the lookup says so. Press **Look again** later; it
   continues where it stopped and does not re-read what it already has.
 
-### Repair a damaged video using a healthy one
+### Repair a damaged video
 
-Some damaged MP4 files have all their video and sound but have lost the
-index that tells a player where everything is. The bundled UNTRUNC tool can
-rebuild that index by borrowing the structure of a healthy video recorded
-the same way, usually another video from the same channel. It cannot bring
-back parts of the file that are really gone.
+There are two ways to repair a damaged MP4, and they fix different problems.
+Both live inside a channel investigation, on **Step 3, Review**: find the
+video under **Needs closer review** and choose **More → Repair this video**.
+Neither touches your download until you say so. Each writes a separate copy
+to TubeSorter's own data folder for you to compare first.
 
-This lives inside a channel investigation, on **Step 3, Review**:
+#### Cut out the damage
 
-1. Find the video under **Needs closer review** and choose **More →
-   Reference repair**.
-2. Pick a **Healthy reference** from the list (clean videos from the same
-   channel) and press **Run UNTRUNC privately**. The repaired copy is
-   written to TubeSorter's own data folder. Your download is not touched
-   yet.
-3. Compare the result with the original: play both, and read the duration,
-   size and error counts side by side.
-4. If the repaired copy is better, press **Prepare source replacement**,
-   read the dry run, type the confirmation and press **Replace source with
-   candidate**. TubeSorter first makes and verifies a permanent backup of the
-   original, then swaps the repaired file in at the same path.
-5. Changed your mind? Open **More → Repair history** on the video (**Repair
+Use this when the video opens and plays but breaks up, freezes or stops in
+places. That is what bit rot usually does: a few small stretches of the file
+are destroyed and the rest is fine.
+
+Press **Cut out the damage**. TubeSorter plays the video through stretch by
+stretch, removes the stretches FFmpeg cannot decode, and joins what is left
+without re-encoding it. It needs no other video.
+
+- The copy is shorter. The panel shows how much was kept and lists every
+  removed stretch with its time in the original video.
+- A video can only be cut at certain frames, so each cut removes the few
+  seconds around the damage, picture and sound together.
+- The picture jumps where a piece is gone, the way a film does when frames
+  have been cut out.
+- What was cut is not recovered. If the video is still on YouTube, a
+  [re-download](#a-video-will-not-play) gives you the whole thing back and
+  is the better choice.
+- Damage that still plays without FFmpeg noticing cannot be found this way.
+  Watch the copy before you keep it.
+- If nothing is damaged, or nothing would be left, it says so and makes no
+  copy.
+
+#### Rebuild with UNTRUNC
+
+Use this when the file will not open at all or stops early. Such a file often
+has all its video and sound but has lost the index that tells a player where
+everything is. The bundled UNTRUNC tool can rebuild that index by borrowing
+the structure of a healthy video recorded the same way, usually another video
+from the same channel. It cannot bring back parts of the file that are really
+gone.
+
+Pick a **Healthy reference** from the list (clean videos from the same
+channel) and press **Run UNTRUNC privately**.
+
+#### Compare, then keep or discard
+
+1. Compare the result with the original: play both, and read the duration,
+   size and error counts side by side. Earlier attempts stay listed under
+   **Repair attempt**, so you can try both methods and compare them.
+2. If the copy is better, press **Prepare source replacement**, read the dry
+   run, type the confirmation and press **Replace source with candidate**.
+   TubeSorter first makes and verifies a permanent backup of the original,
+   then swaps the repaired file in at the same path.
+3. Changed your mind? Open **More → Repair history** on the video (**Repair
    history / restore** once it is published), press **Prepare Restore
    Original**, and confirm with **Restore verified original**. That puts the
    backed-up file back the same way.
 
-Steps 1 to 3 only need read access to the downloads. **Step 4 and restoring
-the original write to the downloads folder**, so they need
-[write access](#write-access-to-the-downloads).
+Making and comparing a repaired copy only needs read access to the downloads.
+**Replacing the source and restoring the original write to the downloads
+folder**, so they need [write access](#write-access-to-the-downloads).
 
 ### Salvage a damaged file
 
@@ -326,6 +357,9 @@ file.
    media** (re-encodes what still plays).
 
 Salvage keeps what can still be read. It cannot recreate missing video.
+Neither mode removes damage: the broken stretches stay in the copy as glitches
+or frozen pictures. To take them out, use
+[Cut out the damage](#cut-out-the-damage).
 
 ### Clean up leftovers
 
@@ -372,9 +406,9 @@ container.
 
 | Needs write access to the downloads | Works with read-only downloads |
 |---|---|
-| **Replace source with candidate** and **Restore verified original** (UNTRUNC repair) | Scans and the organized library |
+| **Replace source with candidate** and **Restore verified original** (after a damage cut or an UNTRUNC repair) | Scans and the organized library |
 | **Transcode** (replaces the file in place) | Health checks, previews, online availability |
-| Deleting a download in Recovery with **Destruct mode** on | Running UNTRUNC and comparing the result |
+| Deleting a download in Recovery with **Destruct mode** on | Cutting out damage or running UNTRUNC, and comparing the result |
 | | Salvage (output is written to TubeSorter's data folder) |
 | | Rebuilding a channel, Wayback names, folder labels |
 | | Re-download (TubeArchivist writes the new file, not TubeSorter) |
@@ -403,8 +437,8 @@ left simply fail with a permission message instead of changing anything.
 |---|---|---|
 | Scan, check, inspect, preview, Wayback lookup | Never changed | Links created or repaired by a scan |
 | Folder label, channel rename, video name | Never changed | Folder or link renamed |
-| Rebuild a channel, salvage, running UNTRUNC | Never changed | New links, or a separate salvaged or repaired file |
-| Replace source with candidate (UNTRUNC) | **Replaced**, after a verified permanent backup; restoring the original undoes it | Unchanged |
+| Rebuild a channel, salvage, cutting out damage, running UNTRUNC | Never changed | New links, or a separate salvaged or repaired file |
+| Replace source with candidate (damage cut or UNTRUNC) | **Replaced**, after a verified permanent backup; restoring the original undoes it | Unchanged |
 | Re-download | Replaced **by TubeArchivist**, with a verified copy kept until the new file checks out | Unchanged |
 | Transcode | **Replaced in place**, no undo | Unchanged |
 | Delete in Recovery | **Deleted** when Destruct mode is on | Deleted |

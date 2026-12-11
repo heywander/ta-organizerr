@@ -1052,7 +1052,7 @@
             menu.push({
                 id: "repair",
                 label: itemEligibleForReferenceRepair(item)
-                    ? "Reference repair"
+                    ? "Repair this video"
                     : "Repair history",
                 icon: "bi-tools",
                 disabled: _repairBusy,
@@ -1234,6 +1234,29 @@
         }
     }
 
+    async function startDamageCut() {
+        if (!repairDamaged) return;
+        referenceRepairBusy = true;
+        referenceRepairError = null;
+        repairActionPlan = null;
+        try {
+            const data = await request(repairPath(), {
+                method: "POST",
+                body: JSON.stringify({
+                    damaged_item_id: repairDamaged.id,
+                    method: "cut",
+                }),
+            });
+            activeReferenceRepair = data?.repair || data;
+            repairHistory = [activeReferenceRepair!, ...repairHistory];
+            scheduleRepairPoll(400);
+        } catch (value) {
+            referenceRepairError = messageFrom(value);
+        } finally {
+            referenceRepairBusy = false;
+        }
+    }
+
     async function cancelReferenceRepair() {
         if (!activeReferenceRepair) return;
         referenceRepairBusy = true;
@@ -1355,6 +1378,46 @@
             uncertain: "Uncertain — human review required",
         };
         return labels[value || ""] || value || "Not assessed";
+    }
+
+    function repairIsCut(repair?: ReferenceRepair | null): boolean {
+        return repair?.method === "cut";
+    }
+
+    function repairAttemptLabel(repair: ReferenceRepair): string {
+        const how = repairIsCut(repair)
+            ? "Damage cut"
+            : `UNTRUNC with ${repair.reference_video_id || repair.reference_item_id || "a reference"}`;
+        return `${how} · ${repair.status} · ${repairAssessmentLabel(repair.assessment)}`;
+    }
+
+    // What a damage cut kept and removed, from the candidate's report.
+    function cutSummary(repair?: ReferenceRepair | null): Record<string, any> | null {
+        const summary = asRecord(asRecord(repair?.after).cut);
+        return typeof summary.kept_seconds === "number" ? summary : null;
+    }
+
+    function cutRanges(summary: Record<string, any>): Array<{ start: number; end: number }> {
+        return Array.isArray(summary.removed) ? summary.removed : [];
+    }
+
+    function clockTime(value: number): string {
+        const seconds = Math.max(0, Math.floor(Number(value) || 0));
+        const hours = Math.floor(seconds / 3600);
+        const minutes = Math.floor((seconds % 3600) / 60);
+        const remainder = seconds % 60;
+        return hours
+            ? `${hours}:${String(minutes).padStart(2, "0")}:${String(remainder).padStart(2, "0")}`
+            : `${minutes}:${String(remainder).padStart(2, "0")}`;
+    }
+
+    function secondsLabel(value: number): string {
+        const seconds = Number(value) || 0;
+        return seconds < 60 ? `${seconds.toFixed(1)} s` : clockTime(seconds);
+    }
+
+    function itemCanBeCut(item: RecoveredChannelItem): boolean {
+        return /\.(mp4|m4v|mov|3gp)$/i.test(item.path || item.filename || "");
     }
 
     function selectedRepairReference(): RepairReference | undefined {
@@ -2326,13 +2389,15 @@
                             <section class="reference-repair-panel" aria-labelledby="reference-repair-heading">
                                 <header>
                                     <div>
-                                        <span class="step-eyebrow">UNTRUNC reference repair</span>
+                                        <span class="step-eyebrow">Repair this video</span>
                                         <h5 id="reference-repair-heading">{repairDamaged.filename || repairDamaged.video_id}</h5>
                                         <HelpNote id="recovery.workflow.repair">
-                                            <p>A healthy video supplies container and track structure only. It does not donate or reconstruct missing pictures or audio.</p>
+                                            <p><strong>Cut out the damage</strong> finds the stretches that cannot be played, removes them, and joins what is left. The result is shorter, and the picture jumps where a piece is gone.</p>
+                                            <p><strong>UNTRUNC</strong> rebuilds a file whose structure is broken, using a healthy video as the pattern. The healthy video supplies container and track structure only. It does not donate or reconstruct missing pictures or audio.</p>
+                                            <p>Neither changes the original. Each makes a separate copy for you to compare first.</p>
                                         </HelpNote>
                                     </div>
-                                    <button type="button" aria-label="Close reference repair" on:click={closeReferenceRepair}><i class="bi bi-x-lg" aria-hidden="true"></i></button>
+                                    <button type="button" aria-label="Close repair" on:click={closeReferenceRepair}><i class="bi bi-x-lg" aria-hidden="true"></i></button>
                                 </header>
 
                                 {#if referenceRepairError}
@@ -2344,7 +2409,7 @@
                                         <label for="reference-repair-history">Repair attempt</label>
                                         <select id="reference-repair-history" value={activeReferenceRepair?.repair_id || ""} on:change={(event) => selectRepairAttempt(event.currentTarget.value)}>
                                             {#each repairHistory as attempt}
-                                                <option value={attempt.repair_id}>{attempt.reference_video_id || attempt.reference_item_id} · {attempt.status} · {repairAssessmentLabel(attempt.assessment)}</option>
+                                                <option value={attempt.repair_id}>{repairAttemptLabel(attempt)}</option>
                                             {/each}
                                         </select>
                                         {#if activeReferenceRepair}
@@ -2354,7 +2419,29 @@
                                 {/if}
 
                                 {#if itemEligibleForReferenceRepair(repairDamaged) && (!activeReferenceRepair || terminalJobStatuses.has(activeReferenceRepair.status))}
+                                    <div class="repair-method">
+                                        <div class="repair-method__text">
+                                            <strong>Cut out the damage</strong>
+                                            <p>Removes the stretches that will not play and joins the rest. Needs no other video. What is cut is gone from the copy, so it comes out shorter.</p>
+                                            {#if !itemCanBeCut(repairDamaged)}
+                                                <p class="repair-method__note">Only MP4, MOV, M4V and 3GP files can be cut.</p>
+                                            {/if}
+                                        </div>
+                                        <div class="reference-repair-actions">
+                                            {#if activeReferenceRepair && repairIsCut(activeReferenceRepair) && ["failed", "cancelled", "interrupted"].includes(activeReferenceRepair.status)}
+                                                <button type="button" on:click={retryReferenceRepair} disabled={referenceRepairBusy}><i class="bi bi-arrow-clockwise" aria-hidden="true"></i> Retry the cut</button>
+                                            {:else}
+                                                <button class="primary-action" type="button" on:click={startDamageCut} disabled={referenceRepairBusy || !itemCanBeCut(repairDamaged)}>
+                                                    <i class="bi bi-scissors" aria-hidden="true"></i>{referenceRepairBusy ? "Starting…" : "Cut out the damage"}
+                                                </button>
+                                            {/if}
+                                        </div>
+                                    </div>
                                     <div class="reference-selector">
+                                        <div class="repair-method__text">
+                                            <strong>Rebuild with UNTRUNC</strong>
+                                            <p>For a file whose structure is broken, such as one that stops early or will not open. Uses a healthy video from this channel as the pattern.</p>
+                                        </div>
                                         <label for="reference-repair-candidate">Healthy reference</label>
                                         {#if repairCompatibilityUncertain}
                                             <p class="compatibility-warning"><i class="bi bi-question-diamond" aria-hidden="true"></i>The damaged container exposes no streams, so compatibility is reference-led and uncertain.</p>
@@ -2374,7 +2461,8 @@
                                                 </div>
                                                 <div class="reference-preview">
                                                     <video src={selectedReference.preview_url} controls playsinline preload="metadata"></video>
-                                                    <audio src={selectedReference.preview_audio_url} controls preload="metadata"></audio>
+                                                    <!-- The server prepares one sound preview at a time, so these players load only when played. -->
+                                                    <audio src={selectedReference.preview_audio_url} controls preload="none"></audio>
                                                 </div>
                                                 {#if selectedReferenceNeedsAcknowledgement()}
                                                     <label class="compatibility-acknowledgement">
@@ -2383,14 +2471,14 @@
                                                     </label>
                                                 {/if}
                                             {/if}
-                                        {:else if !referenceRepairBusy}
-                                            <p>No completed clear/minimal MP4-family reference exists in this recovered channel.</p>
+                                        {:else if !referenceRepairBusy && repairReferences.length === 0}
+                                            <p>This channel has no healthy MP4-family video to use as the pattern.</p>
                                         {/if}
                                         <div class="reference-repair-actions">
-                                            {#if activeReferenceRepair && ["failed", "cancelled", "interrupted"].includes(activeReferenceRepair.status)}
+                                            {#if activeReferenceRepair && !repairIsCut(activeReferenceRepair) && ["failed", "cancelled", "interrupted"].includes(activeReferenceRepair.status)}
                                                 <button type="button" on:click={retryReferenceRepair} disabled={referenceRepairBusy}><i class="bi bi-arrow-clockwise" aria-hidden="true"></i> Retry same pair</button>
                                             {/if}
-                                            <button class="primary-action" type="button" on:click={startReferenceRepair} disabled={referenceRepairBusy || !selectedReferenceId || (selectedReferenceNeedsAcknowledgement() && !acknowledgeWeakReference)}>
+                                            <button type="button" on:click={startReferenceRepair} disabled={referenceRepairBusy || !selectedReferenceId || (selectedReferenceNeedsAcknowledgement() && !acknowledgeWeakReference)}>
                                                 <i class="bi bi-tools" aria-hidden="true"></i>{referenceRepairBusy ? "Starting…" : "Run UNTRUNC privately"}
                                             </button>
                                         </div>
@@ -2417,11 +2505,30 @@
                                         <strong>{repairAssessmentLabel(activeReferenceRepair.assessment)}</strong>
                                         <p>A clean technical report cannot prove visual or audible authenticity. Watch, listen, and seek through both copies.</p>
                                     </div>
+                                    {#if cutSummary(activeReferenceRepair)}
+                                        {@const cut = cutSummary(activeReferenceRepair) || {}}
+                                        <div class="cut-summary">
+                                            <strong>Kept {clockTime(cut.kept_seconds)} of {clockTime(cut.source_seconds)}</strong>
+                                            <span>Removed {cut.removed_count} damaged {cut.removed_count === 1 ? "stretch" : "stretches"}, {secondsLabel(cut.removed_seconds)} in all. Times are from the original video.</span>
+                                            {#if cut.unlocated}
+                                                <p class="compatibility-warning"><i class="bi bi-question-diamond" aria-hidden="true"></i>Some damage could not be pinned to one stretch and was left in. Check the copy carefully.</p>
+                                            {/if}
+                                            <ul>
+                                                {#each cutRanges(cut) as range}
+                                                    <li>{clockTime(range.start)} to {clockTime(range.end)} <span>({secondsLabel(range.end - range.start)})</span></li>
+                                                {/each}
+                                                {#if cut.removed_count > cutRanges(cut).length}
+                                                    <li>and {cut.removed_count - cutRanges(cut).length} more</li>
+                                                {/if}
+                                            </ul>
+                                            <p>Damage that plays without FFmpeg noticing cannot be found this way, so watch the copy before you keep it.</p>
+                                        </div>
+                                    {/if}
                                     <div class="repair-comparison">
                                         <article>
                                             <h6>{activeReferenceRepair.decision === "adopted" ? "Verified original backup" : activeReferenceRepair.decision === "restored" ? "Restored original source" : "Original source"}</h6>
                                             <video src={activeReferenceRepair.decision === "adopted" ? activeReferenceRepair.backup_preview_url : `/api/recovery/preview?filepath=${encodeURIComponent(repairDamaged.path)}`} controls playsinline preload="metadata"></video>
-                                            <audio src={activeReferenceRepair.decision === "adopted" ? activeReferenceRepair.backup_audio_url : `/api/recovery/preview-audio?filepath=${encodeURIComponent(repairDamaged.path)}`} controls preload="metadata"></audio>
+                                            <audio src={activeReferenceRepair.decision === "adopted" ? activeReferenceRepair.backup_audio_url : `/api/recovery/preview-audio?filepath=${encodeURIComponent(repairDamaged.path)}`} controls preload="none"></audio>
                                             <dl>
                                                 <div><dt>Streams</dt><dd>{repairReportStreams("before")}</dd></div>
                                                 <div><dt>Duration</dt><dd>{formatDuration(repairReport("before").duration_seconds)}</dd></div>
@@ -2434,9 +2541,9 @@
                                             </dl>
                                         </article>
                                         <article>
-                                            <h6>UNTRUNC candidate</h6>
+                                            <h6>{repairIsCut(activeReferenceRepair) ? "Copy with the damage cut out" : "UNTRUNC candidate"}</h6>
                                             <video src={activeReferenceRepair.candidate_preview_url} controls playsinline preload="metadata"></video>
-                                            <audio src={activeReferenceRepair.candidate_audio_url} controls preload="metadata"></audio>
+                                            <audio src={activeReferenceRepair.candidate_audio_url} controls preload="none"></audio>
                                             <dl>
                                                 <div><dt>Streams</dt><dd>{repairReportStreams("after")}</dd></div>
                                                 <div><dt>Duration</dt><dd>{formatDuration(repairReport("after").duration_seconds)}</dd></div>
@@ -3039,6 +3146,17 @@
     .reference-repair-panel > header h5 { margin: 3px 0; font-size: 13px; }
     .reference-repair-panel > header h5 { overflow-wrap: anywhere; }
     .reference-selector { display: grid; gap: 7px; }
+    .repair-method, .reference-selector { padding: 10px; border: 1px solid var(--rule-dim, var(--line-soft)); }
+    .repair-method { display: grid; gap: 8px; }
+    .repair-method__text { display: grid; gap: 3px; }
+    .repair-method__text strong { font-size: 12px; }
+    .repair-method__text p { margin: 0; color: var(--muted, var(--text-muted)); font-size: 10px; }
+    .repair-method__text .repair-method__note { color: var(--warning, #b89a56); }
+    .cut-summary { display: grid; gap: 4px; padding: 10px; background: var(--surface, #434b3c); border: 1px solid var(--rule-dim, var(--line-soft)); }
+    .cut-summary > strong { font-size: 13px; }
+    .cut-summary > span, .cut-summary > p { margin: 0; color: var(--muted, var(--text-muted)); font-size: 10px; }
+    .cut-summary ul { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 2px 12px; max-height: 132px; margin: 2px 0; padding: 0; overflow-y: auto; list-style: none; font-size: 10px; font-variant-numeric: tabular-nums; }
+    .cut-summary li span { color: var(--muted, var(--text-muted)); }
     .reference-selector label { font-size: 10px; font-weight: 700; }
     .reference-selector select { width: 100%; min-width: 0; }
     .repair-history-selector { display: grid; grid-template-columns: auto minmax(0, 1fr); align-items: center; gap: 5px 9px; padding: 8px; background: var(--surface, #434b3c); border: 1px solid var(--rule-dim, var(--line-soft)); }

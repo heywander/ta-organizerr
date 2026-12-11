@@ -464,6 +464,228 @@ class ReferenceRepairTests(unittest.TestCase):
         self.assertTrue(any(str(value).endswith("reference.mp4") for value in seen_command))
         self.assertTrue(any(str(value).endswith("damaged.mp4") for value in seen_command))
 
+    def test_inspection_counts_damage_ffmpeg_hid_and_ignores_routine_log_lines(self) -> None:
+        probe = json.dumps({
+            "format": {"format_name": "mov,mp4", "duration": "120.0"},
+            "streams": [{"index": 0, "codec_type": "video", "codec_name": "h264"}],
+        }).encode()
+        chatter = b"[info] Input #0, mov,mp4,m4a,3gp,3g2,mj2, from '/proc/self/fd/9':\n"
+        hidden = b"[h264 @ 0x1] [info] concealing 442 DC, 442 AC, 442 MV errors in I frame\n"
+        commands: list[list[str]] = []
+
+        def inspect(decode_log: bytes) -> dict:
+            def run(command, **_kwargs):
+                commands.append(command)
+                if command[0] == "ffprobe":
+                    return reference_repair.subprocess.CompletedProcess(command, 0, probe, b"")
+                if "-progress" in command:
+                    return reference_repair.subprocess.CompletedProcess(
+                        command, 0, b"out_time=00:02:00.000000\n", decode_log,
+                    )
+                return reference_repair.subprocess.CompletedProcess(command, 0, b"", b"")
+
+            with open(self.damaged, "rb") as handle, patch.object(
+                reference_repair, "_run_capture", side_effect=run,
+            ):
+                return reference_repair._inspect_fd(handle.fileno(), ".mp4")
+
+        quiet = inspect(chatter)
+        self.assertTrue(quiet["decode_clean"])
+        self.assertEqual(quiet["health_tier"], "clear")
+        self.assertEqual(quiet["warnings"], [])
+
+        concealed = inspect(chatter + hidden)
+        self.assertFalse(concealed["decode_clean"])
+        self.assertEqual(concealed["health_tier"], "serious")
+        self.assertEqual(
+            concealed["errors"],
+            ["[h264 @ 0x1] concealing 442 DC, 442 AC, 442 MV errors in I frame"],
+        )
+        decode = next(command for command in commands if "-progress" in command)
+        self.assertIn("level+info", decode)
+
+    # --- cutting out damage -------------------------------------------------
+
+    def _queued_cut(self) -> str:
+        with patch.object(reference_repair, "_launch"):
+            queued = reference_repair.start_repair(
+                self.case_id, self.items[DAMAGED_ID]["item_id"], actor="tester",
+                method="cut",
+            )
+        reference_repair._runtimes[queued["repair_id"]] = reference_repair._Runtime()
+        return queued["repair_id"]
+
+    def _cut_reports(self, *, clean: bool = True, duration: float = 114.0):
+        return [
+            {"probeable": True, "streams": self._streams(), "decode_clean": False,
+             "warnings": ["Invalid NAL unit size"], "health_tier": "serious",
+             "duration_seconds": 120.0, "decoded_endpoint_seconds": 120.0,
+             "sha256": hashlib.sha256(self.damaged.read_bytes()).hexdigest()},
+            {"probeable": True, "streams": self._streams(), "decode_clean": clean,
+             "warnings": [] if clean else ["Invalid NAL unit size"],
+             "health_tier": "clear" if clean else "serious",
+             "duration_seconds": duration, "decoded_endpoint_seconds": duration,
+             "sha256": hashlib.sha256(b"cut-candidate").hexdigest()},
+        ]
+
+    @staticmethod
+    def _cut_summary(**changes):
+        summary = {
+            "source_seconds": 120.0, "kept_seconds": 114.0, "removed_seconds": 6.0,
+            "removed": [{"start": 34.0, "end": 36.0}, {"start": 88.0, "end": 92.0}],
+            "removed_count": 2, "kept_count": 3, "tests": 21, "unlocated": False,
+        }
+        summary.update(changes)
+        return summary
+
+    def test_a_cut_starts_without_a_reference(self) -> None:
+        with patch.object(reference_repair, "_launch") as launch:
+            result = reference_repair.start_repair(
+                self.case_id, self.items[DAMAGED_ID]["item_id"], actor="tester",
+                method="cut",
+            )
+        launch.assert_called_once()
+        self.assertEqual(result["method"], "cut")
+        self.assertIsNone(result["reference_item_id"])
+        self.assertIsNone(result["reference_video_id"])
+        self.assertEqual(result["status"], "queued")
+
+    def test_a_cut_refuses_a_reference_an_unknown_method_and_other_containers(self) -> None:
+        damaged_id = self.items[DAMAGED_ID]["item_id"]
+        with patch.object(reference_repair, "_launch") as launch:
+            with self.assertRaisesRegex(reference_repair.ReferenceRepairError, "does not use a reference"):
+                reference_repair.start_repair(
+                    self.case_id, damaged_id, self.items[REFERENCE_ID]["item_id"],
+                    actor="tester", method="cut",
+                )
+            with self.assertRaisesRegex(reference_repair.ReferenceRepairError, "Unknown repair method"):
+                reference_repair.start_repair(
+                    self.case_id, damaged_id, actor="tester", method="reencode",
+                )
+            with db.get_db() as conn:
+                conn.execute(
+                    "UPDATE recovered_channel_items SET source_path=? WHERE item_id=?",
+                    (str(self.channel / f"{DAMAGED_ID}.mkv"), damaged_id),
+                )
+                conn.commit()
+            with self.assertRaisesRegex(reference_repair.ReferenceRepairError, "MP4, MOV, M4V, and 3GP"):
+                reference_repair.start_repair(
+                    self.case_id, damaged_id, actor="tester", method="cut",
+                )
+        launch.assert_not_called()
+
+    def test_untrunc_still_requires_a_reference(self) -> None:
+        with patch.object(reference_repair, "_launch") as launch:
+            with self.assertRaises(reference_repair.ReferenceRepairError):
+                reference_repair.start_repair(
+                    self.case_id, self.items[DAMAGED_ID]["item_id"], actor="tester",
+                )
+        launch.assert_not_called()
+
+    def test_cut_worker_publishes_a_candidate_with_what_was_removed(self) -> None:
+        repair_id = self._queued_cut()
+        seen: dict[str, object] = {}
+
+        def fake_cut(**kwargs):
+            seen.update(kwargs)
+            seen["linked"] = os.readlink(kwargs["job_dir"] / kwargs["source_name"])
+            kwargs["progress"]("finding damage", 0.5)
+            kwargs["watch"]()
+            kwargs["output"].write_bytes(b"cut-candidate")
+            return self._cut_summary()
+
+        with (
+            patch.object(reference_repair, "_ffmpeg_version", return_value="ffmpeg version test"),
+            patch.object(reference_repair, "_tool_version", side_effect=AssertionError("UNTRUNC is not used")),
+            patch.object(reference_repair.subprocess, "Popen", side_effect=AssertionError("UNTRUNC is not run")),
+            patch.object(reference_repair.damage_cut, "cut_damage", side_effect=fake_cut),
+            patch.object(reference_repair, "_inspect_fd", side_effect=self._cut_reports()),
+        ):
+            reference_repair._run_worker(repair_id)
+        result = reference_repair.get_repair(self.case_id, repair_id)
+        self.assertEqual(result["status"], "completed", result["error"])
+        self.assertEqual(result["method"], "cut")
+        self.assertEqual(result["assessment"], "better")
+        self.assertEqual(result["tool_version"], "ffmpeg version test")
+        self.assertIsNone(result["reference_sha256"])
+        self.assertEqual(result["after"]["cut"]["removed_count"], 2)
+        self.assertEqual(result["after"]["cut"]["kept_seconds"], 114.0)
+        self.assertEqual(result["logs"][0], "Kept 0:01:54 of 0:02:00; removed 2 damaged stretch(es) totalling 6.0 s")
+        self.assertIn("Removed 0:00:34 to 0:00:36", result["logs"])
+        self.assertEqual(seen["source_name"], "damaged.mp4")
+        self.assertEqual(seen["suffix"], ".mp4")
+        self.assertTrue(str(seen["linked"]).startswith("/proc/self/fd/"))
+        candidate = self.salvage / "reference-repairs" / repair_id / "candidate.mp4"
+        self.assertEqual(candidate.read_bytes(), b"cut-candidate")
+        self.assertEqual(sorted(os.listdir(candidate.parent)), ["candidate.mp4"])
+        self.assertEqual(self.damaged.read_bytes(), b"damaged-original-bytes")
+        # The candidate goes through the same guarded replacement as any other.
+        with patch.object(reference_repair, "_tool_version", return_value="test"):
+            plan = reference_repair.build_action_plan(
+                self.case_id, repair_id, "adopt", actor="tester",
+            )
+        self.assertEqual(plan["confirmation"], f"ADOPT {DAMAGED_ID}")
+
+    def test_cut_verdict_is_uncertain_unless_the_copy_is_clean_and_whole(self) -> None:
+        before, after = self._cut_reports()
+        summary = self._cut_summary()
+        self.assertEqual(reference_repair._compare_cut(before, after, summary), "better")
+        self.assertEqual(
+            reference_repair._compare_cut(before, {**after, "decode_clean": False}, summary),
+            "uncertain",
+        )
+        self.assertEqual(
+            reference_repair._compare_cut(before, {**after, "duration_seconds": 60.0}, summary),
+            "uncertain",
+        )
+        self.assertEqual(
+            reference_repair._compare_cut(before, after, self._cut_summary(unlocated=True)),
+            "uncertain",
+        )
+        self.assertEqual(
+            reference_repair._compare_cut(before, {**after, "streams": self._streams()[:1]}, summary),
+            "worse",
+        )
+        self.assertEqual(
+            reference_repair._compare_cut(before, {**after, "probeable": False}, summary),
+            "worse",
+        )
+        # The ordinary comparison would call a shorter copy a loss.
+        self.assertEqual(reference_repair._compare(before, after), "worse")
+
+    def test_a_cut_that_finds_nothing_fails_with_its_reason_and_can_be_retried(self) -> None:
+        repair_id = self._queued_cut()
+        before = self._cut_reports()[0]
+        with (
+            patch.object(reference_repair, "_ffmpeg_version", return_value="test"),
+            patch.object(reference_repair.damage_cut, "cut_damage",
+                         side_effect=reference_repair.damage_cut.CutError("nothing to cut out")),
+            patch.object(reference_repair, "_inspect_fd", return_value=before),
+        ):
+            reference_repair._run_worker(repair_id)
+        result = reference_repair.get_repair(self.case_id, repair_id)
+        self.assertEqual(result["status"], "failed")
+        self.assertEqual(result["error"], "nothing to cut out")
+        self.assertEqual(self.damaged.read_bytes(), b"damaged-original-bytes")
+        job_dir = self.salvage / "reference-repairs" / repair_id
+        self.assertEqual(os.listdir(job_dir), [])
+        with patch.object(reference_repair, "_launch"):
+            again = reference_repair.retry_repair(self.case_id, repair_id, actor="tester")
+        self.assertEqual(again["method"], "cut")
+        self.assertNotEqual(again["repair_id"], repair_id)
+
+    def test_cancelling_a_cut_is_recorded_as_cancelled(self) -> None:
+        repair_id = self._queued_cut()
+        before = self._cut_reports()[0]
+        with (
+            patch.object(reference_repair, "_ffmpeg_version", return_value="test"),
+            patch.object(reference_repair.damage_cut, "cut_damage",
+                         side_effect=reference_repair.damage_cut.CutCancelled("stop")),
+            patch.object(reference_repair, "_inspect_fd", return_value=before),
+        ):
+            reference_repair._run_worker(repair_id)
+        self.assertEqual(reference_repair.get_repair(self.case_id, repair_id)["status"], "cancelled")
+
     def _queued_worker(self) -> str:
         with patch.object(reference_repair, "_launch"):
             queued = reference_repair.start_repair(

@@ -251,15 +251,21 @@ def api_recovered_channel_reference_repairs(case_id: str):
 @requires_auth
 def api_recovered_channel_reference_repair_start(case_id: str):
     data = _body()
-    if set(data) != {"damaged_item_id", "reference_item_id"}:
+    method = data.get("method", "untrunc")
+    # A damage cut works on the damaged file alone; UNTRUNC needs a healthy
+    # reference to copy the structure from.
+    required = {"damaged_item_id"} if method == "cut" else {"damaged_item_id", "reference_item_id"}
+    if not isinstance(method, str) or not required <= set(data) <= required | {"method"}:
         raise reference_repair.ReferenceRepairError(
-            "Start repair requires damaged_item_id and reference_item_id only"
+            "Start repair requires damaged_item_id and reference_item_id, "
+            "or damaged_item_id with method \"cut\""
         )
     repair = reference_repair.start_repair(
         case_id,
         data.get("damaged_item_id"),
         data.get("reference_item_id"),
         actor=_actor(),
+        method=method,
     )
     return jsonify({"repair": repair}), 202
 

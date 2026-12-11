@@ -3135,6 +3135,37 @@ class RecoveredChannelRouteTests(RecoveredChannelTestCase):
                 response = getattr(self.client, method)(path, **kwargs)
                 self.assertEqual(response.status_code, 401)
 
+    def test_repair_start_route_passes_the_method_and_rejects_mixed_requests(self) -> None:
+        self.login()
+        started = {"repair_id": "r", "method": "cut"}
+        url = "/api/recovery/channel-cases/case/reference-repairs"
+        with patch(
+            "ta_organizerr.reference_repair.start_repair", return_value=started,
+        ) as start:
+            response = self.client.post(url, json={"damaged_item_id": "d", "method": "cut"})
+            self.assertEqual(response.status_code, 202)
+            self.assertEqual(response.json["repair"], started)
+            self.assertEqual(start.call_args.args, ("case", "d", None))
+            self.assertEqual(start.call_args.kwargs["method"], "cut")
+
+            response = self.client.post(
+                url, json={"damaged_item_id": "d", "reference_item_id": "r"},
+            )
+            self.assertEqual(response.status_code, 202)
+            self.assertEqual(start.call_args.args, ("case", "d", "r"))
+            self.assertEqual(start.call_args.kwargs["method"], "untrunc")
+
+            start.reset_mock()
+            for body in (
+                {"damaged_item_id": "d"},
+                {"damaged_item_id": "d", "reference_item_id": "r", "method": "cut"},
+                {"damaged_item_id": "d", "method": ["cut"]},
+                {"damaged_item_id": "d", "method": "cut", "path": "/etc/passwd"},
+            ):
+                with self.subTest(body=body):
+                    self.assertEqual(self.client.post(url, json=body).status_code, 400)
+            start.assert_not_called()
+
     def test_create_and_mutation_payloads_are_strictly_validated(self) -> None:
         self.login()
         self.make_media()

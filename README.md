@@ -63,7 +63,7 @@ The downloads themselves are never moved.
 
 Most features only read the downloads. Three change them and need the
 downloads folder to be writable by the app's user (`PUID`/`PGID`): replacing
-a damaged video with an UNTRUNC-repaired copy, transcoding, and deleting a
+a damaged video with a repaired copy, transcoding, and deleting a
 download in Destruct mode. See
 [Write access to the downloads](docs/USER_GUIDE.md#write-access-to-the-downloads).
 
@@ -83,8 +83,9 @@ jobs:
   automatic checks, alerts, and `[Terminated]` / `[Deleted]` folder labels.
 - [Rebuild a channel whose names were lost](docs/USER_GUIDE.md#rebuild-a-channel-whose-names-were-lost),
   including [finding lost names in the Wayback Machine](docs/USER_GUIDE.md#find-lost-names-in-the-wayback-machine).
-- [Repair a damaged video using a healthy one](docs/USER_GUIDE.md#repair-a-damaged-video-using-a-healthy-one)
-  (UNTRUNC), and [salvage a damaged file](docs/USER_GUIDE.md#salvage-a-damaged-file).
+- [Repair a damaged video](docs/USER_GUIDE.md#repair-a-damaged-video) by
+  cutting out the damaged stretches or rebuilding it with UNTRUNC, and
+  [salvage a damaged file](docs/USER_GUIDE.md#salvage-a-damaged-file).
 - [Write access to the downloads](docs/USER_GUIDE.md#write-access-to-the-downloads):
   which actions need it and how to grant it.
 - [What TubeSorter will and will not touch](docs/USER_GUIDE.md#what-tubesorter-will-and-will-not-touch).
@@ -630,7 +631,20 @@ Addresses from earlier versions (`/reconciliation`, `/availability`,
   page navigation, and persist reports, bounded logs, hashes, and candidates at
   `/app/data/media-salvage/reference-repairs/<repair-id>/`. Interrupted work is
   marked safely after restart and can be retried.
-- An UNTRUNC candidate never replaces archive media automatically. The review
+- The same panel offers **Cut out the damage**, which needs no reference.
+  FFprobe lists the video's keyframes; each stretch between keyframes is
+  decoded on its own, and a stretch that reports a decoding error, or that
+  FFmpeg had to conceal, is dropped together with its audio. The surviving
+  stretches are stream-copied into a candidate of the same container, so
+  nothing is re-encoded and the candidate is shorter than its source. The
+  report lists every removed range. A file with no isolable damage, or with
+  nothing left, produces an error and no candidate. Corruption that decodes
+  without any complaint from FFmpeg is not detected.
+  A cut runs under the same time, output-size and free-space limits as an
+  UNTRUNC job (`UNTRUNC_JOB_TIMEOUT_SECONDS`, `UNTRUNC_MAX_OUTPUT_BYTES`).
+- Before and after reports count damage FFmpeg concealed as well as the errors
+  it reported, so **Decode: Clean** means neither was seen.
+- A candidate never replaces archive media automatically. The review
   panel keeps attempt history and provides paired video/audio playback plus
   stream, duration, decode, size, seekability, error, and SHA-256 evidence.
   Adoption requires a checksum-bound dry run, an expiring single-use token, and
