@@ -61,6 +61,12 @@ and a token that belongs to an **admin** account.
 Your organized library appears in `./target`. Point your media server there.
 The downloads themselves are never moved.
 
+Most features only read the downloads. Three change them and need the
+downloads folder to be writable by the app's user (`PUID`/`PGID`): replacing
+a damaged video with an UNTRUNC-repaired copy, transcoding, and deleting a
+download in Destruct mode. See
+[Write access to the downloads](docs/USER_GUIDE.md#write-access-to-the-downloads).
+
 The app only answers requests from the addresses in `ALLOWED_IPS`: by default
 this machine and common home-network ranges. See
 [Configuration](#configuration) if your network uses a different range or
@@ -77,7 +83,10 @@ jobs:
   automatic checks, alerts, and `[Terminated]` / `[Deleted]` folder labels.
 - [Rebuild a channel whose names were lost](docs/USER_GUIDE.md#rebuild-a-channel-whose-names-were-lost),
   including [finding lost names in the Wayback Machine](docs/USER_GUIDE.md#find-lost-names-in-the-wayback-machine).
-- [Salvage a damaged file](docs/USER_GUIDE.md#salvage-a-damaged-file).
+- [Repair a damaged video using a healthy one](docs/USER_GUIDE.md#repair-a-damaged-video-using-a-healthy-one)
+  (UNTRUNC), and [salvage a damaged file](docs/USER_GUIDE.md#salvage-a-damaged-file).
+- [Write access to the downloads](docs/USER_GUIDE.md#write-access-to-the-downloads):
+  which actions need it and how to grant it.
 - [What TubeSorter will and will not touch](docs/USER_GUIDE.md#what-tubesorter-will-and-will-not-touch).
 
 The rest of this README is the reference: every setting, the folder layout,

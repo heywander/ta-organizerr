@@ -17,10 +17,12 @@ detail behind each feature see the [README reference](../README.md#operations).
   - [Files TubeArchivist does not know about](#files-tubearchivist-does-not-know-about)
   - [Rebuild a channel whose names were lost](#rebuild-a-channel-whose-names-were-lost)
   - [Find lost names in the Wayback Machine](#find-lost-names-in-the-wayback-machine)
+  - [Repair a damaged video using a healthy one](#repair-a-damaged-video-using-a-healthy-one)
   - [Salvage a damaged file](#salvage-a-damaged-file)
   - [Clean up leftovers](#clean-up-leftovers)
 - [Maintenance](#maintenance)
 - [Alerts](#alerts)
+- [Write access to the downloads](#write-access-to-the-downloads)
 - [What TubeSorter will and will not touch](#what-tubesorter-will-and-will-not-touch)
 
 ## What TubeSorter does
@@ -258,6 +260,37 @@ Good to know:
 - If Wayback is offline the lookup says so. Press **Look again** later; it
   continues where it stopped and does not re-read what it already has.
 
+### Repair a damaged video using a healthy one
+
+Some damaged MP4 files have all their video and sound but have lost the
+index that tells a player where everything is. The bundled UNTRUNC tool can
+rebuild that index by borrowing the structure of a healthy video recorded
+the same way, usually another video from the same channel. It cannot bring
+back parts of the file that are really gone.
+
+This lives inside a channel investigation, on **Step 3, Review**:
+
+1. Find the video under **Needs closer review** and choose **More →
+   Reference repair**.
+2. Pick a **Healthy reference** from the list (clean videos from the same
+   channel) and press **Run UNTRUNC privately**. The repaired copy is
+   written to TubeSorter's own data folder. Your download is not touched
+   yet.
+3. Compare the result with the original: play both, and read the duration,
+   size and error counts side by side.
+4. If the repaired copy is better, press **Prepare source replacement**,
+   read the dry run, type the confirmation and press **Replace source with
+   candidate**. TubeSorter first makes and verifies a permanent backup of the
+   original, then swaps the repaired file in at the same path.
+5. Changed your mind? Open **More → Repair history** on the video (**Repair
+   history / restore** once it is published), press **Prepare Restore
+   Original**, and confirm with **Restore verified original**. That puts the
+   backed-up file back the same way.
+
+Steps 1 to 3 only need read access to the downloads. **Step 4 and restoring
+the original write to the downloads folder**, so they need
+[write access](#write-access-to-the-downloads).
+
 ### Salvage a damaged file
 
 **Recovery → Salvage a file** tries to get a playable copy out of a damaged
@@ -310,13 +343,47 @@ result of a re-download, a channel confirmed gone, a labelled channel that is
 back, and a folder that was labelled automatically. Alerts never contain file
 paths.
 
+## Write access to the downloads
+
+Most of TubeSorter only reads TubeArchivist's downloads. A few actions change
+them, and those need the downloads folder to be writable from inside the
+container.
+
+| Needs write access to the downloads | Works with read-only downloads |
+|---|---|
+| **Replace source with candidate** and **Restore verified original** (UNTRUNC repair) | Scans and the organized library |
+| **Transcode** (replaces the file in place) | Health checks, previews, online availability |
+| Deleting a download in Recovery with **Destruct mode** on | Running UNTRUNC and comparing the result |
+| | Salvage (output is written to TubeSorter's data folder) |
+| | Rebuilding a channel, Wayback names, folder labels |
+| | Re-download (TubeArchivist writes the new file, not TubeSorter) |
+
+To allow the actions in the left column:
+
+1. **Mount the downloads read-write.** In `docker-compose.yml` the line
+   `- ${HOST_SOURCE_BASE}:/app/source` must not end in `:ro`. The supplied
+   file is already read-write.
+2. **Let TubeSorter's user write there.** The app runs as the user and group
+   set by `PUID` and `PGID`. Replacing a file needs write permission on the
+   channel folder that contains it, not only on the file. The simplest
+   setup is to give `PUID`/`PGID` the same values TubeArchivist's files are
+   owned by.
+3. **Check it.** Open **Recovery**. If any folder is not writable, a
+   **Filesystem permissions** notice at the top names it; **Check again**
+   re-tests after you change something.
+
+If you would rather keep the downloads read-only for safety, leave it that
+way: everything in the right column keeps working, and the actions on the
+left simply fail with a permission message instead of changing anything.
+
 ## What TubeSorter will and will not touch
 
 | Action | Downloads (TubeArchivist's files) | Library folders (links) |
 |---|---|---|
 | Scan, check, inspect, preview, Wayback lookup | Never changed | Links created or repaired by a scan |
 | Folder label, channel rename, video name | Never changed | Folder or link renamed |
-| Rebuild a channel, salvage | Never changed | New links, or a separate salvaged file |
+| Rebuild a channel, salvage, running UNTRUNC | Never changed | New links, or a separate salvaged or repaired file |
+| Replace source with candidate (UNTRUNC) | **Replaced**, after a verified permanent backup; restoring the original undoes it | Unchanged |
 | Re-download | Replaced **by TubeArchivist**, with a verified copy kept until the new file checks out | Unchanged |
 | Transcode | **Replaced in place**, no undo | Unchanged |
 | Delete in Recovery | **Deleted** when Destruct mode is on | Deleted |
