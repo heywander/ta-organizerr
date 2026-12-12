@@ -20,6 +20,8 @@
   --warning: #c8b77d;
   --danger: #c7877b;
   --focus: #dce2d5;
+  /* Height of the phone's bottom bar; zero where there is none. */
+  --bottom-bar: 0px;
 }
 
 * {
@@ -156,33 +158,23 @@ button:disabled {
 
 .nav-tabs {
   display: flex;
-  flex: 1;
   align-items: stretch;
 }
 
-.nav-menu-toggle {
-  display: none;
-}
-
-.nav-tabs a,
-.nav-tabs button {
+.nav-tabs a {
   display: inline-flex;
   min-width: 104px;
   align-items: center;
   justify-content: center;
   gap: 7px;
-  border: 0;
   border-right: 1px solid var(--line-soft);
   border-bottom: 2px solid transparent;
-  background: transparent;
   color: var(--text-soft);
-  cursor: pointer;
   font-size: 11px;
   text-decoration: none;
 }
 
 .nav-tabs a:hover,
-.nav-tabs button:hover,
 .nav-tabs a[aria-current] {
   background: var(--surface-hover);
   color: var(--text);
@@ -194,6 +186,90 @@ button:disabled {
 
 .app-header__spacer {
   flex: 1;
+}
+
+/* Who is signed in, and the way out. */
+.account-menu {
+  position: relative;
+  display: flex;
+}
+
+.account-toggle {
+  display: inline-flex;
+  min-width: 46px;
+  align-items: center;
+  justify-content: center;
+  border: 0;
+  border-left: 1px solid var(--line-soft);
+  background: transparent;
+  color: var(--text-soft);
+  cursor: pointer;
+  font-size: 16px;
+}
+
+.account-toggle:hover,
+.account-toggle[aria-expanded="true"] {
+  background: var(--surface-hover);
+  color: var(--text);
+}
+
+.account-panel {
+  position: absolute;
+  top: 100%;
+  right: 0;
+  z-index: 60;
+  display: grid;
+  min-width: 210px;
+  padding: 4px;
+  border: 1px solid var(--line);
+  background: var(--surface-raised);
+  box-shadow: 0 6px 18px rgb(0 0 0 / 40%);
+}
+
+.account-panel[hidden] {
+  display: none;
+}
+
+.account-panel__user {
+  margin: 0 0 4px;
+  padding: 8px 10px;
+  border-bottom: 1px solid var(--line-soft);
+  color: var(--text-muted);
+  font-size: 11px;
+  overflow-wrap: anywhere;
+}
+
+.account-panel__item {
+  display: flex;
+  min-height: 44px;
+  align-items: center;
+  gap: 9px;
+  padding: 0 10px;
+  border: 0;
+  background: transparent;
+  color: var(--text);
+  cursor: pointer;
+  font-size: 12px;
+  font-weight: 600;
+  text-align: left;
+  text-decoration: none;
+}
+
+.account-panel__item:hover {
+  background: var(--surface-hover);
+}
+
+.account-panel__item i {
+  color: var(--accent);
+}
+
+/* Shown only inside the Android app. */
+.app-only {
+  display: none !important;
+}
+
+.in-app .app-only {
+  display: flex !important;
 }
 
 /* Sub-tabs of the current area. One row; it scrolls sideways when narrow. */
@@ -560,8 +636,47 @@ tbody tr:hover {
   padding: 7px 9px 7px 32px;
 }
 
+.auth-remember {
+  display: flex;
+  min-height: 40px;
+  align-items: center;
+  gap: 10px;
+  color: var(--text-soft);
+  cursor: pointer;
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.auth-remember.hidden {
+  display: none;
+}
+
+.auth-remember input {
+  width: 18px;
+  height: 18px;
+  flex: 0 0 auto;
+  accent-color: var(--accent);
+}
+
+.auth-remember small {
+  display: block;
+  color: var(--text-muted);
+  font-size: 10px;
+  font-weight: 400;
+}
+
 .auth-submit {
   width: 100%;
+}
+
+.auth-card__server {
+  min-height: 40px;
+  align-items: center;
+  gap: 7px;
+  margin-top: 4px;
+  color: var(--text-soft);
+  font-size: 12px;
+  font-weight: 600;
 }
 
 .auth-card__footer {
@@ -584,45 +699,39 @@ tbody tr:hover {
   border: 0 !important;
 }
 
-/* On a wide screen the area links sit left, then the status badges, then
-   Sign out. The nav's children join the header row so the badges can sit
-   between them; anything that does not fit wraps onto a second line. */
+/* On a wide screen the area links sit left, then the status badges, then the
+   account button. Anything that does not fit wraps onto a second line. */
 @media (min-width: 1024px) {
   .app-header__row {
     flex-wrap: wrap;
   }
 
-  .nav-tabs {
-    display: contents;
-  }
-
-  .nav-tabs a,
-  .nav-tabs button {
+  .nav-tabs a {
     min-width: 0;
     min-height: 44px;
     padding: 0 16px;
     white-space: nowrap;
   }
 
-  .app-header__spacer {
-    order: 1;
-  }
-
   .app-header__row .jobs-indicator,
   .app-header__row .health-indicator {
-    order: 2;
     align-self: center;
     margin-right: 8px;
   }
-
-  .nav-tabs #logout-btn {
-    order: 3;
-    border-right: 0;
-    border-left: 1px solid var(--line-soft);
-  }
 }
 
+/* Phones and small tablets: the four areas live in a bar along the bottom,
+   within reach of a thumb, and the header keeps only the name, the status
+   badges and the account button. */
 @media (max-width: 1023px) {
+  :root {
+    --bottom-bar: 57px;
+  }
+
+  :root.is-typing {
+    --bottom-bar: 0px;
+  }
+
   .app-frame {
     width: 100%;
     min-height: 100dvh;
@@ -630,20 +739,33 @@ tbody tr:hover {
     border-left: 0;
   }
 
+  .app-frame--nav {
+    padding-bottom: calc(var(--bottom-bar) + env(safe-area-inset-bottom));
+  }
+
   .app-header {
     padding-top: env(safe-area-inset-top);
   }
 
+  /* The account button is pinned to the top right corner, so status badges
+     that wrap onto a second line can never push it down with them. */
   .app-header__row {
+    position: relative;
     flex-wrap: wrap;
-    padding-right: env(safe-area-inset-right);
+    padding-right: calc(46px + env(safe-area-inset-right));
     padding-left: env(safe-area-inset-left);
+  }
+
+  .account-menu {
+    position: absolute;
+    top: 0;
+    right: env(safe-area-inset-right);
   }
 
   /* The brand keeps room for its name; status badges that do not fit beside
      it drop onto their own line instead of squeezing it. */
   .brand {
-    min-width: 168px;
+    min-width: 150px;
     min-height: 48px;
     flex: 1;
     border-right: 0;
@@ -651,6 +773,10 @@ tbody tr:hover {
 
   .app-header__spacer {
     display: none;
+  }
+
+  .account-toggle {
+    min-height: 48px;
   }
 
   .app-header__row .jobs-indicator,
@@ -663,68 +789,71 @@ tbody tr:hover {
     margin-right: 6px;
   }
 
+  /* A narrow phone showing both badges has no room for the name as well. */
+  @media (max-width: 400px) {
+    .app-header__row:has(.jobs-indicator):has(.health-indicator) .brand {
+      min-width: 0;
+    }
+
+    .app-header__row:has(.jobs-indicator):has(.health-indicator) .brand > span {
+      display: none;
+    }
+  }
+
   .subnav {
     min-height: 44px;
     padding-right: env(safe-area-inset-right);
     padding-left: env(safe-area-inset-left);
   }
 
-  .js .nav-menu-toggle {
-    display: inline-flex;
-    min-width: 72px;
-    min-height: 48px;
-    align-items: center;
-    justify-content: center;
-    gap: 6px;
-    padding: 0 10px;
-    border: 0;
-    border-right: 1px solid var(--line-soft);
-    border-left: 1px solid var(--line-soft);
-    background: transparent;
-    color: var(--text-soft);
-    cursor: pointer;
-    font-size: 11px;
-    font-weight: 600;
-  }
-
-  .nav-menu-toggle:hover,
-  .nav-menu-toggle[aria-expanded="true"] {
-    background: var(--surface-hover);
-    color: var(--text);
-  }
-
   .nav-tabs {
+    position: fixed;
+    right: 0;
+    bottom: 0;
+    left: 0;
+    z-index: 45;
     display: grid;
-    order: 3;
-    width: 100%;
-    flex: none;
-    grid-template-columns: repeat(3, minmax(0, 1fr));
-    border-top: 1px solid var(--line-soft);
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    padding: 0 env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left);
+    border-top: 1px solid var(--line);
+    background: var(--surface);
   }
 
-  .js .nav-tabs {
+  .is-typing .nav-tabs {
     display: none;
   }
 
-  .js .nav-tabs[data-open="true"] {
-    display: grid;
-  }
-
-  .nav-tabs a,
-  .nav-tabs button {
+  .nav-tabs a {
     min-width: 0;
-    min-height: 48px;
-    padding: 0 6px;
+    min-height: 56px;
+    flex-direction: column;
+    gap: 3px;
+    padding: 6px 2px 5px;
+    border-top: 2px solid transparent;
+    border-right: 0;
+    border-bottom: 0;
+    font-size: 10.5px;
+    font-weight: 600;
+    letter-spacing: 0.01em;
   }
 
-  .nav-tabs a,
-  .nav-tabs button {
-    gap: 4px;
-    font-size: 10px;
+  .nav-tabs a i {
+    font-size: 18px;
+    line-height: 1;
+  }
+
+  .nav-tabs a[aria-current] {
+    border-top-color: var(--accent);
+    border-bottom-color: transparent;
+    background: var(--surface-selected);
   }
 
   .app-main {
-    padding: 10px max(10px, env(safe-area-inset-right)) max(10px, env(safe-area-inset-bottom)) max(10px, env(safe-area-inset-left));
+    padding: 10px max(10px, env(safe-area-inset-right)) 10px max(10px, env(safe-area-inset-left));
+  }
+
+  .app-frame:not(.app-frame--nav) .app-main {
+    padding-bottom: max(10px, env(safe-area-inset-bottom));
   }
 
 }
@@ -742,6 +871,13 @@ tbody tr:hover {
   textarea {
     min-height: 44px !important;
     font-size: 16px !important;
+  }
+
+  /* A tick box is a small thing to hit with a thumb. */
+  input[type="checkbox"],
+  input[type="radio"] {
+    min-width: 22px;
+    min-height: 22px;
   }
 
   .auth-page {

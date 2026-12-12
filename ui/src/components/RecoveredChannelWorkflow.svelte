@@ -3415,4 +3415,11 @@
         .completion-counts div { border-right: 0; border-bottom: 1px solid var(--rule-dim, var(--line-soft)); }
         .completion-counts div:last-child { border-bottom: 0; }
     }
+
+    /* On a phone the recovery workspace stops being a fixed box (see
+       RecoveryWorkspace.svelte), so the steps flow with the page too. */
+    @media (max-width: 640px) {
+        .channel-workflow { height: auto; overflow: visible; }
+        .workflow-body { flex: none; overflow: visible; overscroll-behavior-y: auto; }
+    }
 </style>

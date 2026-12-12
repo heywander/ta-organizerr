@@ -100,6 +100,9 @@ CHANNEL_RENAME_POLICY = _channel_rename_policy()
 FLASK_SECRET_KEY_ENV = os.getenv("FLASK_SECRET_KEY")
 SESSION_COOKIE_SECURE = os.getenv("SESSION_COOKIE_SECURE", "false").lower() == "true"
 SESSION_LIFETIME_SECONDS = _positive_int("SESSION_LIFETIME_SECONDS", 8 * 3600)
+# How long a sign-in made with "Keep me signed in" lasts without being used.
+# Zero removes the option from the sign-in page.
+REMEMBER_LIFETIME_DAYS = _nonnegative_int("REMEMBER_LIFETIME_DAYS", 30)
 
 # Pagination caps applied to API endpoints to prevent unbounded queries.
 MAX_PER_PAGE = _positive_int("MAX_PER_PAGE", 500)

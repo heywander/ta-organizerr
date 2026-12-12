@@ -216,7 +216,7 @@
     }
 
     .log-panel--tall .log-panel__body {
-        height: max(300px, calc(100dvh - 190px));
+        height: max(300px, calc(100dvh - 190px - var(--bottom-bar, 0px)));
     }
 
     .log-panel__body {

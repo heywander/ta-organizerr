@@ -7,6 +7,7 @@ detail behind each feature see the [README reference](../README.md#operations).
 - [What TubeSorter does](#what-tubesorter-does)
 - [First run](#first-run)
 - [Finding your way around](#finding-your-way-around)
+- [On a phone](#on-a-phone)
 - [Library](#library)
 - [Health](#health)
   - [A video will not play](#a-video-will-not-play)
@@ -57,7 +58,8 @@ in your `.env` (see [Troubleshooting](../README.md#troubleshooting)).
 ## Finding your way around
 
 The top bar has four areas. Each area except Library has a row of sub-tabs
-under it.
+under it. On a phone the four areas are in a bar along the bottom instead
+(see [On a phone](#on-a-phone)).
 
 | Area | Go here to |
 |---|---|
@@ -79,6 +81,44 @@ is nothing to report, and both are links:
 
 - **Jobs** ("2 running · 1 queued · 3 finished"): channel inspections.
 - **Health** ("3 will not play · 1 channel gone"): things that need attention.
+
+The person icon at the far right shows who is signed in and holds
+**Sign out**.
+
+## On a phone
+
+Every page works on a phone, in the phone's browser or in the Android app.
+
+- The four areas are in a **bar along the bottom**. The bar steps aside while
+  you type, so it does not sit on top of the keyboard.
+- The sub-tabs under the top bar scroll sideways; the current one is always
+  brought into view.
+- Lists become cards, one video or channel per card.
+
+**Keep me signed in on this device** on the sign-in page makes the sign-in
+last 30 days after its last use instead of eight hours. Use it on a phone you
+keep locked; **Sign out** ends it at once. The number of days is
+`REMEMBER_LIFETIME_DAYS`; `0` removes the option.
+
+### The Android app
+
+The app opens TubeSorter full-screen, without the browser's address bar, and
+remembers your server. It shows the same pages as the browser, so nothing is
+missing from it and nothing has to be learned twice. It is built from the
+`android` folder; [android/README.md](../android/README.md) explains how to
+build and install it.
+
+1. Open the app and type the address you use for TubeSorter in a browser,
+   for example `http://192.168.1.10:8002`, then **Connect**. The app checks
+   that TubeSorter answers there and tells you what is wrong if it does not:
+   nothing answering, something else answering on that port, or the server
+   refusing the phone because its address is not in `ALLOWED_IPS`.
+2. Sign in. **Keep me signed in** is already ticked.
+3. To use another server, tap the person icon and choose **Change server**.
+
+The phone has to be able to reach the server: on the same network, or
+through a VPN into it. Links to YouTube or the Wayback Machine open in the
+phone's browser, and the back button goes back one page.
 
 ## Library
 

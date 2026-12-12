@@ -1466,7 +1466,7 @@
         --danger-rule: #8b5a4e;
         --danger-text: #f0d7cf;
         display: flex;
-        height: calc(100dvh - 106px);
+        height: calc(100dvh - 106px - var(--bottom-bar, 0px));
         min-height: 520px;
         flex-direction: column;
         gap: 10px;
@@ -2171,8 +2171,25 @@
     }
 
     @media (max-width: 640px) {
+        /* On a phone the whole page scrolls. A boxed area that scrolls inside
+           the page has room for one or two rows once the header and the
+           bottom bar have taken theirs. */
         .recovery-overlay {
-            height: calc(100dvh - 116px - env(safe-area-inset-top) - env(safe-area-inset-bottom));
+            height: auto;
+            min-height: 0;
+        }
+
+        .recovery-workspace {
+            min-height: 0;
+            flex: none;
+            overflow: visible;
+        }
+
+        .workspace-content,
+        .workspace-content.workflow-active {
+            flex: none;
+            grid-template-rows: auto;
+            overflow: visible;
         }
 
         .destruct-state {
@@ -2263,8 +2280,8 @@
         }
 
         .table-shell {
-            overflow-x: hidden;
-            overscroll-behavior: contain;
+            height: auto;
+            overflow: visible;
             background: var(--canvas);
             border: 0;
         }

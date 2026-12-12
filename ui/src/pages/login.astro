@@ -46,6 +46,14 @@ import Layout from "../layouts/Layout.astro";
                     </div>
                 </div>
 
+                <label id="remember-row" class="auth-remember hidden">
+                    <input id="remember" name="remember" type="checkbox" />
+                    <span>
+                        Keep me signed in on this device
+                        <small id="remember-note"></small>
+                    </span>
+                </label>
+
                 <div id="error-message" class="notice notice--error hidden" role="alert">
                     The username or password was not accepted.
                 </div>
@@ -58,6 +66,10 @@ import Layout from "../layouts/Layout.astro";
 
             <footer class="auth-card__footer">
                 Credentials are stored only by this TubeSorter instance.
+                <a class="auth-card__server app-only" href="tubesorter-app://change-server">
+                    <i class="bi bi-hdd-network" aria-hidden="true"></i>
+                    <span>Change server</span>
+                </a>
             </footer>
         </section>
     </div>
@@ -69,10 +81,28 @@ import Layout from "../layouts/Layout.astro";
     const submitBtn = document.getElementById("submit-btn") as HTMLButtonElement | null;
     const submitLabel = submitBtn?.querySelector("span");
 
+    const rememberRow = document.getElementById("remember-row");
+    const rememberBox = document.getElementById("remember") as HTMLInputElement | null;
+    const rememberNote = document.getElementById("remember-note");
+
     fetch("/api/auth/setup-status")
         .then((response) => response.json())
         .then((data) => {
-            if (data.setup_required) window.location.href = "/setup";
+            if (data.setup_required) {
+                window.location.href = "/setup";
+                return;
+            }
+            const days = Number(data.remember_days);
+            if (!Number.isFinite(days) || days < 1) return;
+            if (rememberNote) {
+                rememberNote.textContent = `Stays signed in for ${days} day${days === 1 ? "" : "s"} after its last use.`;
+            }
+            // A phone app that asks for the password every few hours is no
+            // use, so the app starts with the box ticked. A browser does not.
+            if (rememberBox && document.documentElement.classList.contains("in-app")) {
+                rememberBox.checked = true;
+            }
+            rememberRow?.classList.remove("hidden");
         })
         .catch(() => {});
 
@@ -84,7 +114,12 @@ import Layout from "../layouts/Layout.astro";
         errorMsg?.classList.add("hidden");
 
         const formData = new FormData(form);
-        const data = Object.fromEntries(formData.entries());
+        const data = {
+            username: formData.get("username"),
+            password: formData.get("password"),
+            remember:
+                rememberBox?.checked === true && !rememberRow?.classList.contains("hidden"),
+        };
         if (submitBtn) submitBtn.disabled = true;
         if (submitLabel) submitLabel.textContent = "Signing in…";
 

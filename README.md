@@ -86,6 +86,8 @@ jobs:
 - [Repair a damaged video](docs/USER_GUIDE.md#repair-a-damaged-video) by
   cutting out the damaged stretches or rebuilding it with UNTRUNC, and
   [salvage a damaged file](docs/USER_GUIDE.md#salvage-a-damaged-file).
+- [On a phone](docs/USER_GUIDE.md#on-a-phone): the phone layout, staying
+  signed in, and the [Android app](android/README.md).
 - [Write access to the downloads](docs/USER_GUIDE.md#write-access-to-the-downloads):
   which actions need it and how to grant it.
 - [What TubeSorter will and will not touch](docs/USER_GUIDE.md#what-tubesorter-will-and-will-not-touch).
@@ -130,6 +132,9 @@ and the technical detail behind each feature.
   filename and container so TubeArchivist's index stays valid.
 - Probes and remembers codecs so **Maintenance → Transcode** lists only files that
   still need conversion.
+- Works on a phone: the four areas sit in a bar along the bottom, and an
+  optional Android app (`android/`) opens the same pages full-screen and
+  remembers the server.
 - Supports Docker and Unraid-style `PUID`/`PGID` ownership.
 
 ## Requirements
@@ -189,6 +194,11 @@ HOST_PORT=8002
 
 # Set to true only when serving over HTTPS.
 SESSION_COOKIE_SECURE=false
+
+# A sign-in ends after SESSION_LIFETIME_SECONDS (8 hours) without use. One
+# made with "Keep me signed in on this device" lasts this many days instead.
+# 0 removes the option from the sign-in page.
+REMEMBER_LIFETIME_DAYS=30
 
 # Optional safety/resource caps.
 MAX_METADATA_PAGES=10000
@@ -836,6 +846,14 @@ Frontend build:
 cd ui
 bun install --frozen-lockfile
 bun run build
+```
+
+Android app (needs a JDK and the Android SDK; see
+[android/README.md](android/README.md)):
+
+```bash
+cd android
+./gradlew testDebugUnitTest lintDebug assembleRelease
 ```
 
 Docker build:

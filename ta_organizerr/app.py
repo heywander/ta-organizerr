@@ -8,12 +8,13 @@ from urllib.parse import urlsplit
 from flask import Flask, abort, request
 from werkzeug.middleware.proxy_fix import ProxyFix
 
-from .auth import get_or_create_secret_key
+from .auth import RememberingSessionInterface, get_or_create_secret_key
 from .config import (
     ALLOWED_IPS,
     FLASK_SECRET_KEY_ENV,
     HOST_SOURCE_BASE,
     HOST_SOURCE_BASE_CONFIGURED,
+    REMEMBER_LIFETIME_DAYS,
     SESSION_COOKIE_SECURE,
     SESSION_LIFETIME_SECONDS,
     STATIC_FOLDER,
@@ -165,6 +166,9 @@ def create_app(initialize_db: bool = True) -> Flask:
             log(f"⚠️ Could not tidy interrupted Wayback lookups: {exc}")
 
     app.secret_key = get_or_create_secret_key(FLASK_SECRET_KEY_ENV)
+    app.session_interface = RememberingSessionInterface(
+        timedelta(days=REMEMBER_LIFETIME_DAYS)
+    )
     app.config.update(
         SESSION_COOKIE_HTTPONLY=True,
         SESSION_COOKIE_SAMESITE="Lax",

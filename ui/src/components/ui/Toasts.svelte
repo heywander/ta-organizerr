@@ -31,7 +31,7 @@
     .toasts {
         position: fixed;
         right: max(12px, env(safe-area-inset-right));
-        bottom: max(12px, env(safe-area-inset-bottom));
+        bottom: calc(max(12px, env(safe-area-inset-bottom)) + var(--bottom-bar, 0px));
         z-index: 200;
         display: grid;
         width: min(380px, calc(100vw - 24px));

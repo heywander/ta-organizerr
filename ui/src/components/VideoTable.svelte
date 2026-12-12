@@ -422,10 +422,13 @@
             display: none;
         }
 
+        /* One card per video: the title, the channel under it, then the date
+           and the ID side by side. The words "Title:", "Channel:" and so on
+           stay for screen readers only; on a card the order says it. */
         .video-index__table tbody tr {
             display: grid;
-            grid-template-columns: 22px minmax(0, 1fr);
-            gap: 3px 8px;
+            grid-template-columns: 22px auto minmax(0, 1fr);
+            gap: 3px 10px;
             margin-bottom: 7px;
             padding: 10px;
             border: 1px solid var(--line-soft) !important;
@@ -451,16 +454,17 @@
             display: grid;
             min-height: 44px;
             grid-column: 1;
-            grid-row: 1 / span 4;
+            grid-row: 1 / span 3;
             align-self: start;
             place-items: start center;
             padding-top: 5px !important;
         }
 
         .video-index__table .title-column {
-            grid-column: 2;
+            grid-column: 2 / -1;
             grid-row: 1;
             font-size: 14px;
+            font-weight: 600;
             line-height: 1.4;
             overflow-wrap: anywhere;
         }
@@ -473,7 +477,6 @@
         .video-index__table .published-column,
         .video-index__table .id-column {
             display: block;
-            grid-column: 2;
             color: var(--text-muted);
             font-size: 12px;
             line-height: 1.35;
@@ -481,22 +484,30 @@
         }
 
         .video-index__table .channel-column {
+            grid-column: 2 / -1;
             grid-row: 2;
         }
 
         .video-index__table .published-column {
+            grid-column: 2;
             grid-row: 3;
         }
 
         .video-index__table .id-column {
-            grid-row: 4;
+            grid-column: 3;
+            grid-row: 3;
+            align-self: center;
             font-size: 11px;
         }
 
         .video-index__table .mobile-cell-label {
-            display: inline;
-            color: var(--text-soft);
-            font-weight: 600;
+            position: absolute;
+            display: block;
+            width: 1px;
+            height: 1px;
+            overflow: hidden;
+            clip-path: inset(50%);
+            white-space: nowrap;
         }
 
         .video-index__table .table-message {

@@ -10,6 +10,7 @@ from ..auth import (
     create_admin,
     validate_credentials,
 )
+from ..config import REMEMBER_LIFETIME_DAYS
 from ..extensions import limiter
 from ..logging_util import log
 
@@ -19,7 +20,11 @@ bp = Blueprint("auth", __name__, url_prefix="/api/auth")
 
 @bp.route("/setup-status", methods=["GET"])
 def setup_status():
-    return jsonify({"setup_required": not admin_exists()})
+    return jsonify({
+        "setup_required": not admin_exists(),
+        # Days a "Keep me signed in" sign-in lasts; zero when it is not offered.
+        "remember_days": REMEMBER_LIFETIME_DAYS,
+    })
 
 
 @bp.route("/setup", methods=["POST"])
@@ -60,9 +65,12 @@ def login():
     username = raw_username.strip() if isinstance(raw_username, str) else ""
     password = raw_password if isinstance(raw_password, str) else ""
     if check_login(username, password):
+        session.clear()
         session.permanent = True
         session["logged_in"] = True
         session["username"] = username
+        if data.get("remember") is True and REMEMBER_LIFETIME_DAYS > 0:
+            session["remember"] = True
         return jsonify({"success": True})
     log(f"⛔ Failed login attempt for user: {username!r} from {request.remote_addr}")
     return jsonify({"error": "Invalid credentials"}), 401

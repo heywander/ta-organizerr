@@ -28,13 +28,21 @@ const { area: currentArea, tab: currentTab } = locate(path);
             name="viewport"
             content="width=device-width, initial-scale=1, viewport-fit=cover"
         />
+        <meta name="theme-color" content="#424d3e" />
         <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
         <meta name="generator" content={Astro.generator} />
         <title>{title} | TubeSorter</title>
-        <script is:inline>document.documentElement.classList.add("js");</script>
+        <script is:inline>
+            document.documentElement.classList.add("js");
+            // The Android app marks itself in the user agent; its pages get a
+            // "Change server" entry that a browser has no use for.
+            if (/\bTubeSorterApp\//.test(navigator.userAgent)) {
+                document.documentElement.classList.add("in-app");
+            }
+        </script>
     </head>
     <body>
-        <div class="app-frame">
+        <div class:list={["app-frame", { "app-frame--nav": !isAuthPage }]}>
             <header class="app-header">
                 <div class="app-header__row">
                     <a class="brand" href={isAuthPage ? "/login" : "/"}>
@@ -47,24 +55,11 @@ const { area: currentArea, tab: currentTab } = locate(path);
 
                     {
                         !isAuthPage && (
-                            <Fragment>
-                                <button
-                                    id="nav-menu-toggle"
-                                    class="nav-menu-toggle"
-                                    type="button"
-                                    aria-expanded="false"
-                                    aria-controls="primary-navigation"
-                                    aria-label="Open primary navigation"
-                                >
-                                    <i class="bi bi-list" aria-hidden="true"></i>
-                                    <span>Menu</span>
-                                </button>
-                                <nav
-                                    id="primary-navigation"
-                                    class="nav-tabs"
-                                    aria-label="Primary navigation"
-                                    data-open="false"
-                                >
+                            <nav
+                                id="primary-navigation"
+                                class="nav-tabs"
+                                aria-label="Primary navigation"
+                            >
                                 {
                                     NAV_AREAS.map((area) => (
                                         <a
@@ -82,19 +77,43 @@ const { area: currentArea, tab: currentTab } = locate(path);
                                         </a>
                                     ))
                                 }
-                                <button id="logout-btn" type="button" aria-label="Sign out">
-                                    <i class="bi bi-box-arrow-right"></i>
-                                    <span class="nav-label">Sign out</span>
-                                </button>
-                                </nav>
-                            </Fragment>
+                            </nav>
                         )
                     }
 
                     <span class="app-header__spacer" aria-hidden="true"></span>
                     {!isAuthPage && <JobsIndicator client:only="svelte" />}
                     {!isAuthPage && <SourceHealthIndicator client:only="svelte" />}
-
+                    {
+                        !isAuthPage && (
+                            <div class="account-menu">
+                                <button
+                                    id="account-toggle"
+                                    class="account-toggle"
+                                    type="button"
+                                    aria-expanded="false"
+                                    aria-controls="account-panel"
+                                    aria-label="Account"
+                                >
+                                    <i class="bi bi-person-circle" aria-hidden="true"></i>
+                                </button>
+                                <div id="account-panel" class="account-panel" hidden>
+                                    <p id="account-user" class="account-panel__user" hidden></p>
+                                    <a
+                                        class="account-panel__item app-only"
+                                        href="tubesorter-app://change-server"
+                                    >
+                                        <i class="bi bi-hdd-network" aria-hidden="true"></i>
+                                        <span>Change server</span>
+                                    </a>
+                                    <button id="logout-btn" class="account-panel__item" type="button">
+                                        <i class="bi bi-box-arrow-right" aria-hidden="true"></i>
+                                        <span>Sign out</span>
+                                    </button>
+                                </div>
+                            </div>
+                        )
+                    }
                 </div>
                 {
                     !isAuthPage && currentArea && currentArea.tabs.length > 0 && (
@@ -116,71 +135,57 @@ const { area: currentArea, tab: currentTab } = locate(path);
         </div>
 
         <script>
+            const root = document.documentElement;
             const logoutBtn = document.getElementById("logout-btn");
-            const navMenuToggle = document.getElementById("nav-menu-toggle");
-            const primaryNavigation = document.getElementById("primary-navigation");
-            const appHeader = document.querySelector(".app-header");
-            const mobileNavigation = window.matchMedia("(max-width: 1023px)");
+            const accountToggle = document.getElementById("account-toggle");
+            const accountPanel = document.getElementById("account-panel");
+            const accountUser = document.getElementById("account-user");
+            let accountLoaded = false;
 
-            const setMobileNavigationOpen = (open, returnFocus = false) => {
-                if (!navMenuToggle || !primaryNavigation) return;
-                const shouldOpen = mobileNavigation.matches && open;
-                primaryNavigation.dataset.open = String(shouldOpen);
-                navMenuToggle.setAttribute("aria-expanded", String(shouldOpen));
-                navMenuToggle.setAttribute(
-                    "aria-label",
-                    shouldOpen ? "Close primary navigation" : "Open primary navigation",
-                );
-                const icon = navMenuToggle.querySelector("i");
-                icon?.classList.toggle("bi-list", !shouldOpen);
-                icon?.classList.toggle("bi-x-lg", shouldOpen);
-                if (returnFocus && navMenuToggle instanceof HTMLElement) {
-                    navMenuToggle.focus();
+            const setAccountOpen = (open: boolean, returnFocus = false) => {
+                if (!accountToggle || !accountPanel) return;
+                accountPanel.hidden = !open;
+                accountToggle.setAttribute("aria-expanded", String(open));
+                if (returnFocus) accountToggle.focus();
+                if (open && !accountLoaded && accountUser) {
+                    accountLoaded = true;
+                    fetch("/api/auth/status")
+                        .then((response) => response.json())
+                        .then((data) => {
+                            if (typeof data.username !== "string" || !data.username) return;
+                            accountUser.textContent = `Signed in as ${data.username}`;
+                            accountUser.hidden = false;
+                        })
+                        .catch(() => {
+                            accountLoaded = false;
+                        });
                 }
             };
 
-            navMenuToggle?.addEventListener("click", () => {
-                const isOpen = navMenuToggle.getAttribute("aria-expanded") === "true";
-                setMobileNavigationOpen(!isOpen);
-            });
+            const accountIsOpen = () =>
+                accountToggle?.getAttribute("aria-expanded") === "true";
 
-            primaryNavigation?.addEventListener("click", (event) => {
-                if (
-                    event.target instanceof Element &&
-                    event.target.closest("a, button")
-                ) {
-                    setMobileNavigationOpen(false, true);
+            accountToggle?.addEventListener("click", () => setAccountOpen(!accountIsOpen()));
+
+            accountPanel?.addEventListener("click", (event) => {
+                if (event.target instanceof Element && event.target.closest("a, button")) {
+                    setAccountOpen(false);
                 }
             });
 
             document.addEventListener("click", (event) => {
                 if (
-                    navMenuToggle?.getAttribute("aria-expanded") === "true" &&
+                    accountIsOpen() &&
                     event.target instanceof Node &&
-                    !appHeader?.contains(event.target)
+                    !accountToggle?.contains(event.target) &&
+                    !accountPanel?.contains(event.target)
                 ) {
-                    setMobileNavigationOpen(
-                        false,
-                        primaryNavigation?.contains(document.activeElement) ?? false,
-                    );
+                    setAccountOpen(false);
                 }
             });
 
             document.addEventListener("keydown", (event) => {
-                if (
-                    event.key === "Escape" &&
-                    navMenuToggle?.getAttribute("aria-expanded") === "true"
-                ) {
-                    setMobileNavigationOpen(false, true);
-                }
-            });
-
-            mobileNavigation.addEventListener("change", () => {
-                setMobileNavigationOpen(
-                    false,
-                    mobileNavigation.matches &&
-                        (primaryNavigation?.contains(document.activeElement) ?? false),
-                );
+                if (event.key === "Escape" && accountIsOpen()) setAccountOpen(false, true);
             });
 
             logoutBtn?.addEventListener("click", async () => {
@@ -191,6 +196,23 @@ const { area: currentArea, tab: currentTab } = locate(path);
                     console.error("Logout failed", err);
                 }
             });
+
+            // On a touch screen a focused text field means the on-screen
+            // keyboard is up. The bottom bar steps aside so it does not sit on
+            // top of the keyboard and take a row away from the page.
+            const touchScreen = window.matchMedia("(pointer: coarse)");
+            const typedInto = (target: EventTarget | null) =>
+                target instanceof HTMLTextAreaElement ||
+                (target instanceof HTMLInputElement &&
+                    !["checkbox", "radio", "button", "submit", "reset", "range", "file", "color"].includes(
+                        target.type,
+                    )) ||
+                (target instanceof HTMLElement && target.isContentEditable);
+
+            document.addEventListener("focusin", (event) => {
+                root.classList.toggle("is-typing", touchScreen.matches && typedInto(event.target));
+            });
+            document.addEventListener("focusout", () => root.classList.remove("is-typing"));
         </script>
     </body>
 </html>

@@ -1,11 +1,14 @@
 from __future__ import annotations
 
 import tempfile
+import time
 import unittest
 from contextlib import nullcontext
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from unittest.mock import patch
 
+from itsdangerous import TimestampSigner
 from werkzeug.middleware.proxy_fix import ProxyFix
 
 from ta_organizerr import db as db_module
@@ -71,6 +74,79 @@ class SameOriginTests(_AppFactory):
         self.assertEqual(self.client.get("/api/status").status_code, 401)
         self.assertEqual(self.client.post("/api/transcode/start", json={"filepath": "/x"}).status_code, 401)
         self.assertEqual(self.client.post("/api/transcode/scan").status_code, 401)
+
+
+class RememberedSignInTests(_AppFactory):
+    """An ordinary sign-in lasts eight hours unused; a remembered one, thirty days."""
+
+    def _client(self, **overrides):
+        from ta_organizerr import auth
+
+        app = self._create_app(**overrides)
+        auth.create_admin("admin", "password123")
+        return app.test_client()
+
+    def _sign_in(self, client, *, hours_ago: float = 0, **extra) -> None:
+        signed_at = int(time.time() - hours_ago * 3600)
+        with patch.object(TimestampSigner, "get_timestamp", return_value=signed_at):
+            res = client.post(
+                "/api/auth/login",
+                json={"username": "admin", "password": "password123", **extra},
+            )
+        self.assertEqual(res.status_code, 200)
+
+    def _signed_in(self, client) -> bool:
+        return client.get("/api/auth/status").get_json()["logged_in"]
+
+    def test_ordinary_sign_in_ends_after_the_session_lifetime(self) -> None:
+        client = self._client()
+        self._sign_in(client, hours_ago=1)
+        self.assertTrue(self._signed_in(client))
+        self._sign_in(client, hours_ago=9)
+        self.assertFalse(self._signed_in(client))
+
+    def test_remembered_sign_in_outlives_the_session_lifetime(self) -> None:
+        client = self._client()
+        self._sign_in(client, hours_ago=9, remember=True)
+        self.assertTrue(self._signed_in(client))
+        self._sign_in(client, hours_ago=29 * 24, remember=True)
+        self.assertTrue(self._signed_in(client))
+        self._sign_in(client, hours_ago=31 * 24, remember=True)
+        self.assertFalse(self._signed_in(client))
+
+    def test_cookie_expiry_follows_the_kind_of_sign_in(self) -> None:
+        client = self._client()
+        now = datetime.now(timezone.utc)
+        self._sign_in(client)
+        self.assertLess(client.get_cookie("session").expires - now, timedelta(days=1))
+        self._sign_in(client, remember=True)
+        self.assertGreater(client.get_cookie("session").expires - now, timedelta(days=29))
+
+    def test_signing_in_again_without_remember_drops_it(self) -> None:
+        client = self._client()
+        self._sign_in(client, remember=True)
+        self._sign_in(client, hours_ago=9)
+        self.assertFalse(self._signed_in(client))
+
+    def test_remember_must_be_a_real_true(self) -> None:
+        client = self._client()
+        self._sign_in(client, hours_ago=9, remember="yes")
+        self.assertFalse(self._signed_in(client))
+
+    def test_remember_can_be_switched_off(self) -> None:
+        with patch("ta_organizerr.routes.auth.REMEMBER_LIFETIME_DAYS", 0):
+            client = self._client(REMEMBER_LIFETIME_DAYS=0)
+            self.assertEqual(
+                client.get("/api/auth/setup-status").get_json()["remember_days"], 0
+            )
+            self._sign_in(client, hours_ago=9, remember=True)
+            self.assertFalse(self._signed_in(client))
+
+    def test_setup_status_says_how_long_remembering_lasts(self) -> None:
+        client = self._client()
+        self.assertEqual(
+            client.get("/api/auth/setup-status").get_json()["remember_days"], 30
+        )
 
 
 class ProxyFixTests(_AppFactory):
