@@ -284,6 +284,19 @@
         return "";
     }
 
+    /**
+     * Every video already has a link and none is waiting: a consolidated
+     * folder that covered the whole channel. There is nothing to inspect,
+     * review or publish, so those steps would be dead ends.
+     */
+    function everythingAlreadyLinked(): boolean {
+        if (!investigation) return false;
+        return (
+            numeric(investigation.counts?.remaining, -1) === 0 &&
+            numeric(investigation.counts?.organized, 0) > 0
+        );
+    }
+
     function inspectionFinished(): boolean {
         if (!investigation) return false;
         const total = numeric(investigation.counts?.remaining, Math.max(investigation.total, itemsTotal));
@@ -317,6 +330,10 @@
             activeJob = current;
             activeJobKind = kind;
             step = kind === "organize" ? "plan" : "inspect";
+            return;
+        }
+        if (everythingAlreadyLinked()) {
+            step = "complete";
             return;
         }
         if (
@@ -507,10 +524,17 @@
             items = [];
             itemsPage = 0;
             const taken = numeric(data?.names_taken);
-            notice = `${numeric(data?.adopted_links)} existing links brought into this investigation${taken ? `, ${taken} with their date and title` : ""}. ${numeric(data?.source_only)} videos have no link yet.`;
+            const unlinked = numeric(data?.source_only);
+            const brought = `${numeric(data?.adopted_links)} existing links brought into this investigation${taken ? `, ${taken} with their date and title` : ""}.`;
             confirmingAttach = false;
             await loadCase(investigation.id, true);
-            await moveTo("inspect");
+            // Inspection and publishing are for videos without a link. When
+            // the folder covered every video there are none, so go straight
+            // to the list of what is now in the investigation.
+            await moveTo(unlinked > 0 ? "inspect" : "complete");
+            notice = unlinked > 0
+                ? `${brought} ${unlinked} ${unlinked === 1 ? "video has" : "videos have"} no link yet: inspect and publish ${unlinked === 1 ? "it" : "them"} in the next steps.`
+                : `${brought} Every video already has a link, so there is nothing left to inspect or publish. They are listed below.`;
         } catch (value) {
             error = `${ATTACH_ERROR_PREFIX} attached: ${messageFrom(value)}`;
         } finally {
@@ -2201,6 +2225,13 @@
                         </div>
                     {/if}
 
+                    {#if inspectionScopeTotal === 0 && publishedCount > 0}
+                        <p class="inspection-nothing" role="status">
+                            Nothing to inspect: all {publishedCount} {publishedCount === 1 ? "video" : "videos"} in this investigation already
+                            {publishedCount === 1 ? "has a link" : "have links"} in the library. Inspection is for videos that are not published yet.
+                        </p>
+                    {/if}
+
                     <dl class="inspection-counts">
                         <div><dt>To investigate</dt><dd>{inspectionScopeTotal}</dd></div>
                         <div><dt>Finished</dt><dd>{inspectionScopeFinished}</dd></div>
@@ -2223,6 +2254,11 @@
                         {#if inspectionScopeFinished > 0}
                             <button type="button" on:click={() => moveTo("review")}>
                                 Review results
+                                <i class="bi bi-arrow-right" aria-hidden="true"></i>
+                            </button>
+                        {:else if inspectionScopeTotal === 0 && publishedCount > 0}
+                            <button type="button" on:click={() => moveTo("complete")}>
+                                See the videos in this investigation
                                 <i class="bi bi-arrow-right" aria-hidden="true"></i>
                             </button>
                         {/if}
@@ -3095,6 +3131,7 @@
     .library-conflict small { color: var(--muted, var(--text-muted)); font-size: 11px; line-height: 1.45; }
     .library-conflict code { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; overflow-wrap: anywhere; }
     .library-conflict__hint { color: var(--warning, #c8b77d); font-size: 11px; }
+    .inspection-nothing { margin: 0; padding: 8px 9px; border: 1px solid var(--rule-dim, var(--line-soft)); color: var(--text-secondary, var(--text-soft)); font-size: 12px; }
     .legacy-attach { width: min(680px, calc(100% - 20px)); margin: 0 auto 10px; padding: 12px; background: var(--surface, #434b3c); border: 1px solid var(--rule-dim, var(--line-soft)); }
     .legacy-attach > summary { cursor: pointer; font-size: 12px; font-weight: 700; }
     .legacy-attach-body { display: grid; gap: 8px; margin-top: 8px; }
@@ -3345,8 +3382,10 @@
     .published-health > header { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 8px; background: var(--surface, #434b3c); border-bottom: 1px solid var(--rule-dim, var(--line-soft)); }
     .published-health h4 { margin: 0; font-size: 12px; }
     .published-health header p { margin: 2px 0 0; color: var(--muted, var(--text-muted)); font-size: 9px; }
-    .published-link-list { display: grid; gap: 7px; max-height: 55dvh; overflow-y: auto; padding: 7px; }
-    .published-link-list article { display: grid; gap: 6px; padding: 8px; background: var(--row, var(--surface-raised)); border: 1px solid var(--rule-dim, var(--line-soft)); }
+    /* minmax(0, …) on both grids: a long unwrapped video name must be cut
+       short inside its row, not widen the whole page on a phone. */
+    .published-link-list { display: grid; grid-template-columns: minmax(0, 1fr); gap: 7px; max-height: 55dvh; overflow-y: auto; padding: 7px; }
+    .published-link-list article { display: grid; grid-template-columns: minmax(0, 1fr); gap: 6px; padding: 8px; background: var(--row, var(--surface-raised)); border: 1px solid var(--rule-dim, var(--line-soft)); }
     .published-link-list article.published-link--healthy { border-color: var(--success); }
     .published-link-list article.published-link--repairable { border-color: var(--warning); }
     .published-link-list article.published-link--blocked { border-color: var(--danger-rule, #8b5a4e); }
