@@ -23,7 +23,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
-from . import availability, channel_designation
+from . import availability, channel_designation, channel_report
 from . import db as db_module
 from . import salvage
 from .config import HIDDEN_DIR, HOST_SOURCE_BASE, SOURCE_DIR, TARGET_DIR
@@ -498,6 +498,27 @@ def _discover_channel(
     except OSError as exc:
         raise RecoveredChannelError(f"Could not scan source channel: {exc}", 503) from exc
     return sorted(found, key=lambda item: (item["video_id"], item["source_path"]))
+
+
+def _nothing_to_investigate(channel_id: str, *, owned: bool = True) -> str:
+    """Why the channel folder offered no file, in words a person can act on.
+
+    ``owned=False`` describes pairing with an existing folder, which accepts
+    files the library already records, so records are not a reason there.
+    """
+    records: dict[str, dict[str, Any]] = {}
+    if owned:
+        with get_db() as conn:
+            records = {
+                row["video_id"]: {"status": row["status"]}
+                for row in conn.execute("SELECT video_id, status FROM videos")
+                if isinstance(row["video_id"], str)
+            }
+    source = channel_report.describe_source(SOURCE_DIR / channel_id, records)
+    return (
+        channel_report.explain_nothing_free(source)
+        + " \"What TubeSorter sees\" at the top of this page lists the details."
+    )
 
 
 def _case_row(row: sqlite3.Row) -> dict[str, Any]:
@@ -1326,7 +1347,7 @@ def build_attach_plan(
     channel_id = _validated_channel_id(source_channel_id)
     discovered = _discover_channel(channel_id, exclude_library_owned=False)
     if not discovered:
-        raise RecoveredChannelError("No non-empty exact-ID media files were found in this source channel", 404)
+        raise RecoveredChannelError(_nothing_to_investigate(channel_id, owned=False), 404)
     selected: str | None = None
     candidates: list[dict[str, Any]] = []
     with get_db() as conn:
@@ -1716,9 +1737,7 @@ def _create_case_locked(
         component = _confirmed_recovered_component(conn, channel_id, component)
     discovered = list(discovered) if discovered is not None else _discover_channel(channel_id)
     if not discovered:
-        raise RecoveredChannelError(
-            "No non-empty exact-ID media files were found in this source channel", 404
-        )
+        raise RecoveredChannelError(_nothing_to_investigate(channel_id), 404)
     try:
         with get_db() as conn:
             newly_owned = {

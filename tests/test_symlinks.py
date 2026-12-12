@@ -4,6 +4,7 @@ import os
 import tempfile
 import unittest
 from contextlib import contextmanager, nullcontext
+from contextlib import nullcontext
 from pathlib import Path
 from unittest.mock import Mock, patch
 
@@ -75,6 +76,28 @@ class DestinationCollisionTests(unittest.TestCase):
 
         self.assertIn("Scan blocked by channel-designation recovery", result)
         process.assert_not_called()
+        # The outcome is kept for diagnostics once the log has scrolled on.
+        last = symlinks.scan_status.last()
+        self.assertEqual(last["state"], "stopped_early")
+        self.assertEqual(last["error"], result)
+
+    def test_a_finished_scan_is_remembered_as_finished(self) -> None:
+        symlinks.scan_status.reset_for_tests()
+        self.addCleanup(symlinks.scan_status.reset_for_tests)
+        with (
+            patch.object(
+                symlinks.channel_designation,
+                "designation_mutation_guard",
+                lambda **_: nullcontext(),
+            ),
+            patch.object(symlinks.video_designation, "mutation_guard", nullcontext),
+            patch.object(symlinks, "_process_videos_unlocked", return_value=None),
+        ):
+            self.assertIsNone(symlinks.process_videos())
+
+        last = symlinks.scan_status.last()
+        self.assertEqual(last["state"], "finished")
+        self.assertEqual(last["last_finished_at"], last["ended_at"])
 
     def test_superseded_generated_link_is_retired_by_video_id(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

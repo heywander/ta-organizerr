@@ -13,6 +13,7 @@ from . import (
     channel_designation,
     channel_layout,
     db as db_module,
+    scan_status,
     video_designation,
 )
 from .config import HIDDEN_DIR, HOST_SOURCE_BASE, SOURCE_DIR, TARGET_DIR
@@ -557,11 +558,12 @@ def process_videos() -> str | None:
                 / "channel-designation-journals"
             ):
                 with video_designation.mutation_guard():
-                    return _process_videos_unlocked()
+                    outcome = _process_videos_unlocked()
         except channel_designation.ChannelDesignationError as exc:
-            msg = f"Scan blocked by channel-designation recovery: {exc}"
-            log(f"⛔ {msg}")
-            return msg
+            outcome = f"Scan blocked by channel-designation recovery: {exc}"
+            log(f"⛔ {outcome}")
+        scan_status.record(outcome)
+        return outcome
     finally:
         _SCAN_LOCK.release()
 

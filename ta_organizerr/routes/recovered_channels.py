@@ -4,7 +4,7 @@ from __future__ import annotations
 from flask import Blueprint, jsonify, request, session
 
 from ..auth import requires_auth
-from .. import recovered_channels, reference_repair
+from .. import channel_report, recovered_channels, reference_repair
 
 
 bp = Blueprint(
@@ -66,6 +66,16 @@ def api_recovered_source_channels():
 @requires_auth
 def api_recovered_source_channel_library(channel_id: str):
     return jsonify(recovered_channels.library_presence(channel_id))
+
+
+@bp.get("/source-channels/<channel_id>/report")
+@requires_auth
+def api_recovered_source_channel_report(channel_id: str):
+    """Everything TubeSorter sees for one channel. Reads only."""
+    try:
+        return jsonify(channel_report.build(channel_id))
+    except channel_report.ChannelReportError as exc:
+        return jsonify({"error": str(exc)}), exc.status
 
 
 @bp.get("/jobs")

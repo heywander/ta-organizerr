@@ -289,6 +289,24 @@ the videos TubeArchivist still manages. If the old folder is left behind
 with only a poster or similar in it, **Maintenance → Tasks → Find leftover
 folders** lists it and can remove it.
 
+**If TubeSorter refuses, or the numbers look wrong.** Open **What
+TubeSorter sees for this channel** at the top of the investigation. It reads
+four things and shows where they disagree:
+
+- the channel's download folder: how many video files are usable, how many
+  are free for an investigation, and why the rest are not;
+- TubeSorter's own records for the channel;
+- what TubeArchivist lists for it right now;
+- every library folder that has links to this channel's files, including
+  links left behind that no record accounts for.
+
+It also says how the last scan ended. A scan that stops early leaves
+TubeSorter's records as they were, which is the usual reason a channel
+TubeArchivist has lost is still counted as "in your library". Nothing is
+changed by reading. **Copy report** and **Save report** give you the whole
+thing, with folder paths, sample file names and the last lines of the log,
+to pass to whoever is helping you.
+
 A recovered channel can also be labelled when it leaves YouTube: the marker
 is added after the first, as in `Name [Recovered] [Deleted]`. See
 [A channel is gone from YouTube](#a-channel-is-gone-from-youtube).

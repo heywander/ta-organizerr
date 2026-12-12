@@ -1,5 +1,6 @@
 <script lang="ts">
     import { createEventDispatcher, onDestroy, onMount, tick } from "svelte";
+    import ChannelReport from "./ChannelReport.svelte";
     import RecoveredChannelRename from "./RecoveredChannelRename.svelte";
     import RecoveredVideoDetails from "./RecoveredVideoDetails.svelte";
     import WaybackNames from "./WaybackNames.svelte";
@@ -140,6 +141,9 @@
         folders: { root: string; name: string; videos: number }[];
     } | null = null;
     let libraryChoice: "" | "move" | "pair" = "";
+    // Opened when the server refuses to start an investigation, so the reason
+    // (what is in the folder, the records and TubeArchivist) is on screen.
+    let reportOpen = false;
 
     function asRecord(value: unknown): Record<string, unknown> {
         return value && typeof value === "object" && !Array.isArray(value)
@@ -442,6 +446,7 @@
             await moveTo("inspect");
         } catch (value) {
             error = `Investigation could not be created: ${messageFrom(value)}`;
+            reportOpen = true;
         } finally {
             actionBusy = false;
         }
@@ -1930,6 +1935,10 @@
                 <i class="bi bi-x-lg" aria-hidden="true"></i>
             </button>
         </div>
+    {/if}
+
+    {#if !loadingInitial}
+        <ChannelReport channelId={sourceChannelId} bind:open={reportOpen} />
     {/if}
 
     <div class="workflow-body" aria-busy={loadingInitial || actionBusy}>
