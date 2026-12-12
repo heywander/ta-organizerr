@@ -280,9 +280,29 @@ because a channel has one folder:
 - **Move everything under `Name [Recovered]`.** On the next scan the videos
   TubeArchivist still knows, streams included, are re-linked under the new
   folder and the old folder is emptied. Your media server will see them move.
-- **Keep the existing folder.** Nothing moves; the recovered videos are added
-  to the folder you already have. This opens "Pair with a channel folder
-  that already exists".
+- **Keep the existing folder and consolidate.** Nothing moves. This opens
+  "Consolidate with a folder already in your library", described next.
+
+**Consolidate with a folder already in your library.** Use this whenever
+the channel already has a folder of named links, whether or not
+TubeArchivist still knows any of its videos. It is in Step 1, below the
+channel name.
+
+1. Leave the folder name empty and press **Find the folder**, or type the
+   folder's exact name and press **Check this folder**. Only links that
+   point at one of this channel's files count; a similar name is ignored.
+2. Read the summary: how many links will be brought in, how many carry a
+   date and title, and which videos have no link yet.
+3. Leave **Take dates and titles from the folder names** ticked to carry the
+   names over. A folder called `2020-10-14_-_Some_Title` gives its video the
+   date 2020-10-14 and the title "Some Title". Punctuation a folder name
+   could not hold is already lost, so check the titles during review.
+4. Press **Consolidate into "Folder"**, then **Yes, consolidate**.
+
+Nothing on disk changes: no file or link is renamed, moved, deleted or
+created. TubeSorter records that the links belong to the investigation,
+and you continue with inspection and review as usual. Videos that had no
+link are published from Step 4 like any other.
 
 Either way the downloads are not touched, and File health keeps checking
 the videos TubeArchivist still manages. If the old folder is left behind
@@ -300,9 +320,12 @@ four things and shows where they disagree:
 - every library folder that has links to this channel's files, including
   links left behind that no record accounts for.
 
-It also says how the last scan ended. A scan that stops early leaves
-TubeSorter's records as they were, which is the usual reason a channel
-TubeArchivist has lost is still counted as "in your library". Nothing is
+It also says how the last scan ended, because a scan that stops early
+leaves TubeSorter's records as they were, and it counts old "broken link"
+notes. **Maintenance → Tasks → Check for orphaned links** notes every link whose
+file it cannot find. If the storage was only away for a while the files
+come back, and the notes are now removed by the next finished scan; they
+never keep a file out of an investigation. Nothing is
 changed by reading. **Copy report** and **Save report** give you the whole
 thing, with folder paths, sample file names and the last lines of the log,
 to pass to whoever is helping you.

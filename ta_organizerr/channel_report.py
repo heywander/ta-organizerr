@@ -32,7 +32,7 @@ from .utils import (
 
 
 _CHANNEL_ID_RE = re.compile(r"^UC[A-Za-z0-9_-]{22}$")
-_DATED_NAME_RE = re.compile(r"^\d{4}-\d{2}-\d{2} - .+")
+_DATED_NAME_RE = re.compile(r"^\d{4}-\d{2}-\d{2}( - |_-_).+")
 _SAMPLES = 5
 _LOG_LINES = 80
 _RECORD_STATUS_WORDS = {
@@ -41,6 +41,9 @@ _RECORD_STATUS_WORDS = {
     "recovered": "published by a recovered investigation",
     "error": "recorded with a link error",
 }
+# Left by "Check for orphaned links" when a link's file could not be found. It
+# is a note, not an owner, and does not keep a file out of an investigation.
+_NOTE_STATUS = "missing"
 
 
 class ChannelReportError(RuntimeError):
@@ -64,7 +67,8 @@ def describe_source(root: Path, records: dict[str, dict[str, Any]]) -> dict[str,
     ``records`` is TubeSorter's ``videos`` table keyed by video ID. A file is
     *usable* when it is a real, non-empty video file whose name carries a
     video ID; a usable file is *free* when no record claims its ID, and only
-    free files can start a new investigation.
+    free files can start a new investigation. A ``missing`` record is a note
+    about a link that was once broken; it claims nothing.
     """
     result: dict[str, Any] = {
         "folder": str(root),
@@ -72,6 +76,7 @@ def describe_source(root: Path, records: dict[str, dict[str, Any]]) -> dict[str,
         "video_files": 0,
         "usable": 0,
         "free": 0,
+        "broken_link_notes": 0,
         "in_records": {},
         "skipped": {"empty": 0, "link": 0, "special": 0, "no_video_id": 0, "unreadable": 0},
         "repeated_ids": 0,
@@ -156,6 +161,9 @@ def describe_source(root: Path, records: dict[str, dict[str, Any]]) -> dict[str,
                 result["usable"] += 1
                 seen_ids[video_id] += 1
                 record = records.get(video_id)
+                if record is not None and record.get("status") == _NOTE_STATUS:
+                    result["broken_link_notes"] += 1
+                    record = None
                 if record is None:
                     result["free"] += 1
                     _sample(samples["free"], shown)
@@ -233,6 +241,13 @@ def _managed_folder(path: str | None) -> tuple[str, str] | None:
 def _describe_records(
     channel_id: str, records: dict[str, dict[str, Any]], source_ids: set[str]
 ) -> dict[str, Any]:
+    notes = [
+        row for video_id, row in records.items()
+        if row.get("status") == _NOTE_STATUS and video_id in source_ids
+    ]
+    records = {
+        video_id: row for video_id, row in records.items() if row.get("status") != _NOTE_STATUS
+    }
     own = [row for row in records.values() if row.get("channel_id") == channel_id]
     statuses = Counter(str(row.get("status") or "unknown") for row in own)
     folders: Counter[tuple[str, str]] = Counter()
@@ -262,6 +277,11 @@ def _describe_records(
             1 for row in own if row["video_id"] not in source_ids
         ),
         "source_files_recorded_under_another_channel": dict(elsewhere),
+        "broken_link_notes_for_files_here": len(notes),
+        "broken_link_note_samples": [
+            {key: row.get(key) for key in ("video_id", "title", "symlink", "last_updated")}
+            for row in notes[:_SAMPLES]
+        ],
         "first_updated": updated[0] if updated else None,
         "last_updated": updated[-1] if updated else None,
         "samples": [
@@ -486,6 +506,12 @@ def _summary(report: dict[str, Any]) -> list[str]:
     elif source["free"]:
         lines.append(
             f"{_plural(source['free'], 'file is', 'files are')} free for a new investigation."
+        )
+    if source["broken_link_notes"]:
+        lines.append(
+            f"{_plural(source['broken_link_notes'], 'file here carries', 'files here carry')} an old "
+            "\"broken link\" note from a link check. The files are present, so the notes are out "
+            "of date. They do not block Recovery, and the next finished scan removes them."
         )
     ta = report["tubearchivist"]
     if ta["state"] != "ok":

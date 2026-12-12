@@ -59,6 +59,19 @@ _ACTIVE_JOB_STATES = {"queued", "running", "cancelling"}
 _ORGANIZATION_SCOPES = {"approved", "likely_usable"}
 _ATTACH_PLAN_TTL_SECONDS = 15 * 60
 
+# A ``missing`` row in ``videos`` is only a note left by "Check for orphaned
+# links" that a link's file could not be found at that moment. It owns
+# nothing: TubeArchivist does not back it and no scan maintains it. Every
+# ownership question below must ignore it, or one bad afternoon for the
+# storage locks a channel out of Recovery for good.
+_OWNER_ROWS = "(status IS NULL OR status != 'missing')"
+# Names an existing library folder gives its videos: the layout a scan writes
+# today, and the underscored one earlier versions wrote.
+_FOLDER_NAME_RE = re.compile(r"^(\d{4}-\d{2}-\d{2}) - (.+)$")
+_OLD_FOLDER_NAME_RE = re.compile(r"^(\d{4}-\d{2}-\d{2})_-_(.+)$")
+_TRAILING_ID_RE = re.compile(r"\s*\[[A-Za-z0-9_-]{11}\]$")
+_NAME_FROM_FOLDER_NOTE = "Date and title taken from the name of the existing library folder."
+
 _runtime_lock = threading.RLock()
 _threads: dict[str, threading.Thread] = {}
 # Kind of each live worker. Inspections decode whole files and share a single
@@ -447,7 +460,7 @@ def _discover_channel(
     with get_db() as conn:
         owned_video_ids = {
             row["video_id"]
-            for row in conn.execute("SELECT video_id FROM videos")
+            for row in conn.execute(f"SELECT video_id FROM videos WHERE {_OWNER_ROWS}")
             if isinstance(row["video_id"], str)
         }
     found: list[dict[str, Any]] = []
@@ -500,6 +513,46 @@ def _discover_channel(
     return sorted(found, key=lambda item: (item["video_id"], item["source_path"]))
 
 
+def _drop_broken_link_note(conn: sqlite3.Connection, video_id: str) -> None:
+    """Retire a "link was broken" note once a real owner takes the video."""
+    conn.execute(
+        "DELETE FROM videos WHERE video_id = ? AND status = 'missing'", (video_id,)
+    )
+
+
+def name_from_library_entry(relative_path: str) -> dict[str, str] | None:
+    """Read a date and title back out of an existing library link.
+
+    A scan names a video's folder ``2020-10-14 - Title`` and earlier versions
+    wrote ``2020-10-14_-_Title_With_Underscores``. Recovered links carry the
+    name in the file instead: ``2020-10-14 - Title [videoID].mp4``. Anything
+    else, a bare video ID included, holds no name and returns ``None``.
+
+    The title is what survived being a folder name, so punctuation the
+    filesystem could not hold is already gone. It is a starting point the
+    person can correct, not a quotation of the original.
+    """
+    path = Path(relative_path)
+    candidates = [path.parent.name] if path.parent.name else []
+    candidates.append(_TRAILING_ID_RE.sub("", path.stem))
+    for candidate in candidates:
+        match = _FOLDER_NAME_RE.match(candidate)
+        title: str | None = match.group(2) if match else None
+        if match is None:
+            match = _OLD_FOLDER_NAME_RE.match(candidate)
+            title = match.group(2).replace("_", " ") if match else None
+        if match is None or title is None:
+            continue
+        try:
+            published = _validated_manual_published(match.group(1))
+            checked = _validated_manual_title(" ".join(title.split()))
+        except RecoveredChannelError:
+            continue
+        if published and checked:
+            return {"published": published, "title": checked}
+    return None
+
+
 def _nothing_to_investigate(channel_id: str, *, owned: bool = True) -> str:
     """Why the channel folder offered no file, in words a person can act on.
 
@@ -511,7 +564,9 @@ def _nothing_to_investigate(channel_id: str, *, owned: bool = True) -> str:
         with get_db() as conn:
             records = {
                 row["video_id"]: {"status": row["status"]}
-                for row in conn.execute("SELECT video_id, status FROM videos")
+                for row in conn.execute(
+                    f"SELECT video_id, status FROM videos WHERE {_OWNER_ROWS}"
+                )
                 if isinstance(row["video_id"], str)
             }
     source = channel_report.describe_source(SOURCE_DIR / channel_id, records)
@@ -1146,7 +1201,8 @@ def _attach_scan(
             owners = {
                 row["video_id"]: dict(row)
                 for row in conn.execute(
-                    "SELECT video_id, channel_id, channel, symlink, status FROM videos"
+                    "SELECT video_id, channel_id, channel, symlink, status FROM videos "
+                    f"WHERE {_OWNER_ROWS}"
                 )
                 if isinstance(row["video_id"], str)
             }
@@ -1269,6 +1325,7 @@ def _attach_scan(
                 "link_path": links[0]["path"],
                 "relative_path": links[0]["relative_path"],
                 "raw_target": links[0]["raw_target"],
+                "name": name_from_library_entry(links[0]["relative_path"]),
             })
         elif len(links) > 1:
             ambiguous.append({
@@ -1310,6 +1367,7 @@ def _attach_scan(
         "counts": {
             "source_total": len(source_items),
             "exact_unique_links": len(attachable),
+            "names_found": sum(1 for item in attachable if item["name"]),
             "source_only": len(source_only),
             "already_tracked": len(tracked),
             "tracked_exact_links": sum(
@@ -1342,8 +1400,14 @@ def build_attach_plan(
     target_component: object = None,
     *,
     actor: str | None = None,
+    take_names: bool = True,
 ) -> dict[str, Any]:
-    """Build a single-use, read-only plan for adopting legacy Target links."""
+    """Build a single-use, read-only plan for adopting legacy Target links.
+
+    ``take_names`` also carries each link's date and title, read from the
+    name of its folder, into the investigation. The choice is fixed in the
+    plan, so applying does exactly what the dry run showed.
+    """
     channel_id = _validated_channel_id(source_channel_id)
     discovered = _discover_channel(channel_id, exclude_library_owned=False)
     if not discovered:
@@ -1354,7 +1418,8 @@ def build_attach_plan(
         owner_snapshot = {
             owner["video_id"]: dict(owner)
             for owner in conn.execute(
-                "SELECT video_id, channel_id, channel, symlink, status FROM videos"
+                "SELECT video_id, channel_id, channel, symlink, status FROM videos "
+                f"WHERE {_OWNER_ROWS}"
             )
             if isinstance(owner["video_id"], str)
         }
@@ -1417,6 +1482,7 @@ def build_attach_plan(
         )
     token = secrets.token_urlsafe(32)
     payload = {
+        "take_names": bool(take_names),
         "scan_snapshot": scan["snapshot"],
         "attachable": scan["attachable"],
         "tracked_evidence": [
@@ -1448,6 +1514,7 @@ def build_attach_plan(
         "confirmation": f"ATTACH {selected}",
         "expires_in_seconds": _ATTACH_PLAN_TTL_SECONDS,
         "auto_selected": target_component is None or not str(target_component).strip(),
+        "take_names": bool(take_names),
         "candidates": candidates,
         **public_scan,
     }
@@ -1503,6 +1570,7 @@ def apply_attach_plan(
     if not isinstance(payload, dict):
         raise RecoveredChannelError("The attach plan payload is invalid", 409)
     channel_id = row["channel_id"]
+    take_names = payload.get("take_names") is True
 
     with LIBRARY_MUTATION_LOCK:
         current_scan = _attach_scan(channel_id, component)
@@ -1586,6 +1654,7 @@ def apply_attach_plan(
             )
             _insert_discovered(conn, case_id, discovered)
             adopted = 0
+            named = 0
             for video_id, match in attach_by_id.items():
                 _assert_attach_link_current(component, match)
                 item = conn.execute(
@@ -1595,28 +1664,42 @@ def apply_attach_plan(
                 if item is None:
                     continue
                 owner = conn.execute(
-                    "SELECT 1 FROM videos WHERE video_id = ?", (video_id,)
+                    f"SELECT 1 FROM videos WHERE video_id = ? AND {_OWNER_ROWS}", (video_id,)
                 ).fetchone()
                 if owner is not None:
                     raise RecoveredChannelError(f"Video {video_id} gained an owner; build a new dry run", 409)
+                _drop_broken_link_note(conn, video_id)
                 link_path = match["link_path"]
+                name = match.get("name") if take_names else None
+                title = name["title"] if name else None
+                published = name["published"] if name else None
                 conn.execute(
                     "INSERT INTO videos "
                     "(video_id, title, channel, channel_id, published, symlink, status, is_live, adopted_real) "
-                    "VALUES (?, ?, ?, ?, NULL, ?, 'recovered', 0, 0)",
-                    (video_id, video_id, component, channel_id, link_path),
+                    "VALUES (?, ?, ?, ?, ?, ?, 'recovered', 0, 0)",
+                    (video_id, title or video_id, component, channel_id, published, link_path),
                 )
                 conn.execute(
                     "UPDATE recovered_channel_items SET organized_path = ?, organized_at = ?, "
+                    "manual_title = ?, manual_published = ?, metadata_notes = ?, "
                     "error = NULL, updated_at = CURRENT_TIMESTAMP WHERE item_id = ?",
-                    (link_path, _now(), item["item_id"]),
+                    (
+                        link_path, _now(), title, published,
+                        _NAME_FROM_FOLDER_NOTE if name else None,
+                        item["item_id"],
+                    ),
                 )
                 _event(
                     conn, case_id, "legacy_link_attached", actor=actor_name,
                     item_id=item["item_id"],
-                    details={"organized_path": link_path, "video_id": video_id},
+                    details={
+                        "organized_path": link_path,
+                        "video_id": video_id,
+                        "name_from_folder": name,
+                    },
                 )
                 adopted += 1
+                named += 1 if name else 0
             conn.execute(
                 "UPDATE recovered_channel_attach_plans SET consumed_at = ? WHERE token_hash = ?",
                 (_now(), token_hash),
@@ -1627,6 +1710,7 @@ def apply_attach_plan(
                     "source_channel_id": channel_id,
                     "target_component": component,
                     "adopted_links": adopted,
+                    "names_taken": named,
                     "source_only": current_scan["counts"]["source_only"],
                     "filesystem_changes": 0,
                 },
@@ -1635,6 +1719,7 @@ def apply_attach_plan(
     return {
         "case": get_case(case_id)["case"],
         "adopted_links": adopted,
+        "names_taken": named,
         "source_only": current_scan["counts"]["source_only"],
         "filesystem_changes": 0,
     }
@@ -1742,7 +1827,7 @@ def _create_case_locked(
         with get_db() as conn:
             newly_owned = {
                 row["video_id"]
-                for row in conn.execute("SELECT video_id FROM videos")
+                for row in conn.execute(f"SELECT video_id FROM videos WHERE {_OWNER_ROWS}")
             }
         for item in discovered:
             if item["video_id"] in newly_owned:
@@ -4114,7 +4199,7 @@ def build_organization_plan(
             ):
                 error = "Destination already exists; it will never be overwritten"
             owner = conn.execute(
-                "SELECT video_id, symlink, status FROM videos WHERE video_id = ?",
+                f"SELECT video_id, symlink, status FROM videos WHERE video_id = ? AND {_OWNER_ROWS}",
                 (row["video_id"],),
             ).fetchone()
             if error is None and owner is not None:
@@ -4641,13 +4726,14 @@ def _organize_one(
                             409,
                         )
                     owner = conn.execute(
-                        "SELECT symlink FROM videos WHERE video_id = ?",
+                        f"SELECT symlink FROM videos WHERE video_id = ? AND {_OWNER_ROWS}",
                         (current_item["video_id"],),
                     ).fetchone()
                     if owner is not None:
                         raise RecoveredChannelError(
                             "An existing database record owns this video ID", 409
                         )
+                    _drop_broken_link_note(conn, current_item["video_id"])
                     conn.execute(
                         """
                         INSERT INTO videos

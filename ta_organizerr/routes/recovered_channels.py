@@ -88,15 +88,21 @@ def api_recovered_channel_job_overview():
 @requires_auth
 def api_recovered_channel_attach_plan():
     data = _body()
-    if not set(data).issubset({"source_channel_id", "target_component"}) or "source_channel_id" not in data:
+    allowed = {"source_channel_id", "target_component", "take_names"}
+    if not set(data).issubset(allowed) or "source_channel_id" not in data:
         raise recovered_channels.RecoveredChannelError(
-            "Attach planning accepts source_channel_id and optional target_component only"
+            "Attach planning accepts source_channel_id, optional target_component "
+            "and optional take_names only"
         )
+    take_names = data.get("take_names", True)
+    if not isinstance(take_names, bool):
+        raise recovered_channels.RecoveredChannelError("take_names must be true or false")
     return jsonify({
         "plan": recovered_channels.build_attach_plan(
             data.get("source_channel_id"),
             data.get("target_component"),
             actor=_actor(),
+            take_names=take_names,
         )
     })
 

@@ -67,8 +67,52 @@ def cleanup_old_folders() -> None:
     log(f"🧹 Cleanup complete. Removed {cleaned} empty directories.")
 
 
+def retire_resolved_broken_link_notes() -> int:
+    """Drop ``missing`` rows whose link is no longer broken.
+
+    "Check for orphaned links" records every link whose file it cannot find. If
+    the storage was only away for a while, the files come back but the rows
+    stayed forever: the scan rewrites ``linked`` rows only. A row that
+    outlives its reason shows a healthy video as missing in the Library.
+    """
+    with get_db() as conn:
+        rows = conn.execute(
+            "SELECT video_id, symlink FROM videos WHERE status = 'missing' AND adopted_real = 0"
+        ).fetchall()
+    resolved: list[tuple[str, str | None]] = []
+    for row in rows:
+        link = row["symlink"]
+        if isinstance(link, str) and os.path.islink(link):
+            path = Path(link)
+            try:
+                target = Path(os.readlink(path))
+            except OSError:
+                continue
+            if not target.is_absolute():
+                target = path.parent / target
+            translated = translate_host_path(target)
+            try:
+                if not (target.exists() or (translated and translated.exists())):
+                    continue  # Still broken: the note is true.
+            except OSError:
+                continue
+        # Otherwise the link works again, or is gone or replaced; either way
+        # there is no broken link left for the note to describe.
+        resolved.append((row["video_id"], link))
+    if resolved:
+        with get_db() as conn:
+            conn.executemany(
+                "DELETE FROM videos WHERE video_id = ? AND status = 'missing' AND symlink IS ?",
+                resolved,
+            )
+            conn.commit()
+        log(f"🧹 Retired {len(resolved)} broken-link notes whose links are no longer broken.")
+    return len(resolved)
+
+
 def check_orphaned_links() -> list[dict]:
     log("🔍 Checking for orphaned symlinks...")
+    retire_resolved_broken_link_notes()
     orphaned: list[dict] = []
     total_checked = 0
     roots = (TARGET_DIR, HIDDEN_DIR)
@@ -823,6 +867,11 @@ def _process_videos_unlocked() -> str | None:
             dest_file,
             managed_link_index,
         )
+
+    try:
+        retire_resolved_broken_link_notes()
+    except Exception as exc:  # noqa: BLE001 — housekeeping must not fail a finished scan
+        log(f"⚠️ Could not retire old broken-link notes: {exc}")
 
     log(f"✅ Scan complete. Processed {len(processed_videos)} videos.")
     log(f"   - New/Fixed Links: {new_links}")

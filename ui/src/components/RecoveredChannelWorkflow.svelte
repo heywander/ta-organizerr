@@ -128,7 +128,11 @@
     let repairConfirmationInput = "";
     let existingTargetComponent = "";
     let attachPlan: Record<string, any> | null = null;
-    let attachConfirmation = "";
+    // Carry each link's date and title, read from its folder name, into the
+    // investigation. The server fixes the choice in the dry run.
+    let takeNames = true;
+    // The "are you sure" step before an existing folder is consolidated.
+    let confirmingAttach = false;
     // Both pairing failures (dry run and attach) start their message with this.
     const ATTACH_ERROR_PREFIX = "Existing Target folder could not be";
     // Whether the pairing section is open; follows the <details> element.
@@ -457,10 +461,11 @@
         error = null;
         notice = null;
         attachPlan = null;
-        attachConfirmation = "";
+        confirmingAttach = false;
         try {
-            const body: Record<string, string> = {
+            const body: Record<string, string | boolean> = {
                 source_channel_id: sourceChannelId,
+                take_names: takeNames,
             };
             if (component.trim()) body.target_component = component.trim();
             const data = await request(`${API_ROOT}/attach-plan`, {
@@ -490,7 +495,9 @@
                 method: "POST",
                 body: JSON.stringify({
                     plan_token: attachPlan.plan_token,
-                    confirmation: attachConfirmation,
+                    // The dialog on screen is the confirmation; the server
+                    // still wants the exact phrase for this exact folder.
+                    confirmation: text(attachPlan.confirmation),
                 }),
             });
             investigation = normalizeRecoveredChannelInvestigation(data);
@@ -499,7 +506,9 @@
             changed = true;
             items = [];
             itemsPage = 0;
-            notice = `${numeric(data?.adopted_links)} existing links attached; ${numeric(data?.source_only)} source-only videos remain for review.`;
+            const taken = numeric(data?.names_taken);
+            notice = `${numeric(data?.adopted_links)} existing links brought into this investigation${taken ? `, ${taken} with their date and title` : ""}. ${numeric(data?.source_only)} videos have no link yet.`;
+            confirmingAttach = false;
             await loadCase(investigation.id, true);
             await moveTo("inspect");
         } catch (value) {
@@ -2001,16 +2010,17 @@
                                 This channel is already in your library
                             </legend>
                             <p>
-                                TubeArchivist still knows {libraryPresence.videos}
-                                {libraryPresence.videos === 1 ? "video" : "videos"} of this channel{#if libraryFolderName}, organized under <code>{libraryFolderName}</code>{/if}.
-                                A channel has one folder, so choose what happens to them.
+                                {libraryPresence.videos}
+                                {libraryPresence.videos === 1 ? "video" : "videos"} of this channel that TubeArchivist still
+                                {libraryPresence.videos === 1 ? "knows is" : "knows are"} linked{#if libraryFolderName}{" "}under <code>{libraryFolderName}</code>{/if}.
+                                A channel has one folder, so choose what happens to it.
                             </p>
                             <label>
                                 <input type="radio" name="library-choice" value="move" checked={libraryChoice === "move"} on:change={() => chooseLibrary("move")} disabled={actionBusy} />
                                 <span>
                                     <strong>Move everything under <code>{requestedComponent}</code></strong>
                                     <small>
-                                        On the next scan those {libraryPresence.videos} videos, streams included, are
+                                        On the next scan {libraryPresence.videos === 1 ? "that video is" : `those ${libraryPresence.videos} videos, streams included, are`}
                                         re-linked under the new folder and the old folder is emptied. Your media
                                         server will see them move. Downloads are not touched.
                                     </small>
@@ -2019,10 +2029,11 @@
                             <label>
                                 <input type="radio" name="library-choice" value="pair" checked={libraryChoice === "pair"} on:change={() => chooseLibrary("pair")} disabled={actionBusy} />
                                 <span>
-                                    <strong>Keep the existing folder{libraryFolderName ? ` "${libraryFolderName}"` : ""}</strong>
+                                    <strong>Keep the existing folder{libraryFolderName ? ` "${libraryFolderName}"` : ""} and consolidate</strong>
                                     <small>
-                                        Nothing moves. The recovered videos are added to that folder. This uses
-                                        "Pair with a channel folder that already exists" below.
+                                        Nothing moves. Links that folder already has for the lost videos are brought
+                                        into this investigation, with their dates and titles if you want them. This
+                                        uses "Consolidate with a folder already in your library" below.
                                     </small>
                                 </span>
                             </label>
@@ -2031,10 +2042,17 @@
                 </div>
 
                 <details class="legacy-attach" open={pairingOpen || pairingPending} on:toggle={handlePairingToggle}>
-                    <summary>Pair with a channel folder that already exists</summary>
+                    <summary>Consolidate with a folder already in your library</summary>
                     <div class="legacy-attach-body">
-                        <p>Use this when human-readable video folders and symlinks already exist, but TubeArchivist metadata does not. Detection uses exact symlink targets—not folder or title resemblance.</p>
-                        <label for="existing-target-component">Exact Target folder name <small>(optional for auto-detect)</small></label>
+                        <p>Use this when the channel already has a folder of named links in the library but TubeArchivist has lost the videos. The folder is kept as it is and its links are brought into this investigation. A link counts only if it points at one of this channel's files; folder and title resemblance is ignored.</p>
+                        <label class="take-names">
+                            <input type="checkbox" bind:checked={takeNames} disabled={actionBusy} on:change={() => { attachPlan = null; confirmingAttach = false; }} />
+                            <span>
+                                <strong>Take dates and titles from the folder names</strong>
+                                <small>A folder called <code>2020-10-14_-_Some_Title</code> gives its video the date 2020-10-14 and the title "Some Title". Punctuation the folder name could not hold is already lost; you can correct any title during review.</small>
+                            </span>
+                        </label>
+                        <label for="existing-target-component">Folder name in the library <small>(leave empty to find it)</small></label>
                         <div class="legacy-attach-controls">
                             <input
                                 id="existing-target-component"
@@ -2043,42 +2061,52 @@
                                 autocomplete="off"
                                 spellcheck="false"
                                 disabled={actionBusy}
-                                on:input={() => { attachPlan = null; attachConfirmation = ""; }}
+                                on:input={() => { attachPlan = null; confirmingAttach = false; }}
                             />
                             <button type="button" on:click={() => buildExistingTargetPlan()} disabled={actionBusy}>
                                 <i class="bi bi-diagram-3" aria-hidden="true"></i>
-                                {actionBusy ? "Scanning…" : existingTargetComponent.trim() ? "Build attach dry run" : "Auto-detect folder"}
+                                {actionBusy ? "Looking…" : existingTargetComponent.trim() ? "Check this folder" : "Find the folder"}
                             </button>
                         </div>
 
                         {#if attachPlan && text(attachPlan.status) === "selection_required"}
                             <div class="attach-candidates">
-                                <strong>Exact-link candidates</strong>
+                                <strong>Folders with links to this channel's files</strong>
                                 {#if Array.isArray(attachPlan.candidates) && attachPlan.candidates.length}
                                     {#each attachPlan.candidates as candidate}
                                         <button type="button" on:click={() => { existingTargetComponent = text(candidate.target_component); void buildExistingTargetPlan(existingTargetComponent); }} disabled={actionBusy}>
                                             <span>{text(candidate.target_component)}</span>
-                                            <small>{numeric(candidate.exact_unique_links) + numeric(candidate.already_tracked_links)} exact links · {numeric(candidate.source_only)} source-only</small>
+                                            <small>{numeric(candidate.exact_unique_links) + numeric(candidate.already_tracked_links)} links · {numeric(candidate.source_only)} videos without one</small>
                                         </button>
                                     {/each}
                                 {:else}
-                                    <p>No Target folder contained an exact symlink target for this raw channel ID. Enter the exact folder name to inspect it directly.</p>
+                                    <p>No library folder has a link to one of this channel's files. Type the folder's exact name to check it directly.</p>
                                 {/if}
                             </div>
                         {:else if attachPlan && text(attachPlan.status) === "ready"}
                             {@const counts = asRecord(attachPlan.counts)}
+                            {@const namedExamples = (Array.isArray(attachPlan.attachable) ? attachPlan.attachable : []).filter((entry) => asRecord(entry).name).slice(0, 3)}
+                            {@const willTakeNames = attachPlan.take_names === true && numeric(counts.names_found) > 0}
                             <div class="attach-summary" role="status">
                                 <dl>
-                                    <div><dt>Raw source videos</dt><dd>{numeric(counts.source_total)}</dd></div>
-                                    <div><dt>Existing exact links</dt><dd>{numeric(counts.exact_unique_links)}</dd></div>
-                                    <div class:attention={numeric(counts.source_only) > 0}><dt>Source-only / unaccounted</dt><dd>{numeric(counts.source_only)}</dd></div>
-                                    <div><dt>Already tracked</dt><dd>{numeric(counts.already_tracked)}</dd></div>
-                                    <div><dt>Unrelated real files</dt><dd>{numeric(counts.real_media) + numeric(counts.unrelated_files)}</dd></div>
-                                    <div class:attention={numeric(counts.ambiguous) + numeric(counts.broken_links) > 0}><dt>Ambiguous or broken</dt><dd>{numeric(counts.ambiguous) + numeric(counts.broken_links)}</dd></div>
+                                    <div><dt>Videos in the download folder</dt><dd>{numeric(counts.source_total)}</dd></div>
+                                    <div><dt>Links to bring in</dt><dd>{numeric(counts.exact_unique_links)}</dd></div>
+                                    <div><dt>With a date and title</dt><dd>{numeric(counts.names_found)}</dd></div>
+                                    <div class:attention={numeric(counts.source_only) > 0}><dt>Videos without a link</dt><dd>{numeric(counts.source_only)}</dd></div>
+                                    <div><dt>Still known to TubeArchivist</dt><dd>{numeric(counts.already_tracked)}</dd></div>
+                                    <div class:attention={numeric(counts.ambiguous) + numeric(counts.broken_links) > 0}><dt>Unclear or broken links</dt><dd>{numeric(counts.ambiguous) + numeric(counts.broken_links)}</dd></div>
                                 </dl>
+                                {#if namedExamples.length}
+                                    <ul class="name-examples" aria-label="Examples of names found">
+                                        {#each namedExamples as example}
+                                            {@const found = asRecord(asRecord(example).name)}
+                                            <li><code>{text(asRecord(example).video_id)}</code><span>{text(found.published)} · {text(found.title)}</span></li>
+                                        {/each}
+                                    </ul>
+                                {/if}
                                 {#if Array.isArray(attachPlan.source_only) && attachPlan.source_only.length}
-                                    <details open>
-                                        <summary>Source-only videos ({attachPlan.source_only.length})</summary>
+                                    <details>
+                                        <summary>Videos without a link ({attachPlan.source_only.length})</summary>
                                         <ul>
                                             {#each attachPlan.source_only as missing}
                                                 <li><code>{text(missing.video_id)}</code><span>{text(missing.filename)}</span></li>
@@ -2086,14 +2114,27 @@
                                         </ul>
                                     </details>
                                 {/if}
-                                <p><strong>Filesystem changes: none.</strong> Applying records proven ownership of unique exact links; it does not rename, move, delete, replace, or create media.</p>
-                                <label for="attach-confirmation">Type <code>{text(attachPlan.confirmation)}</code> to attach</label>
-                                <div class="legacy-attach-controls">
-                                    <input id="attach-confirmation" bind:value={attachConfirmation} autocomplete="off" spellcheck="false" disabled={actionBusy} />
-                                    <button class="primary-action" type="button" on:click={applyExistingTargetPlan} disabled={actionBusy || attachConfirmation !== text(attachPlan.confirmation)}>
-                                        Attach existing folder
-                                    </button>
-                                </div>
+                                <p><strong>Nothing on disk changes.</strong> No file or link is renamed, moved, deleted or created. TubeSorter records that these links belong to this investigation{willTakeNames ? " and notes their dates and titles" : ""}.</p>
+                                {#if confirmingAttach}
+                                    <div class="attach-confirm" role="alertdialog" aria-labelledby="attach-confirm-title">
+                                        <strong id="attach-confirm-title">
+                                            "{text(attachPlan.target_component)}" is already in your library. Consolidate it into this investigation{willTakeNames ? ` and take ${numeric(counts.names_found)} dates and titles from it` : ""}?
+                                        </strong>
+                                        <div class="legacy-attach-controls">
+                                            <button class="primary-action" type="button" on:click={applyExistingTargetPlan} disabled={actionBusy}>
+                                                {actionBusy ? "Consolidating…" : "Yes, consolidate"}
+                                            </button>
+                                            <button type="button" on:click={() => (confirmingAttach = false)} disabled={actionBusy}>Not now</button>
+                                        </div>
+                                    </div>
+                                {:else}
+                                    <div class="legacy-attach-controls">
+                                        <button class="primary-action" type="button" on:click={() => (confirmingAttach = true)} disabled={actionBusy}>
+                                            <i class="bi bi-box-arrow-in-down" aria-hidden="true"></i>
+                                            Consolidate into "{text(attachPlan.target_component)}"
+                                        </button>
+                                    </div>
+                                {/if}
                             </div>
                         {/if}
                     </div>
@@ -2103,8 +2144,12 @@
                     {#if libraryConflict && libraryChoice !== "move"}
                         <span class="library-conflict__hint">
                             {libraryChoice === "pair"
-                                ? "Finish pairing in the section above to continue."
+                                ? "Finish consolidating in the section above to continue."
                                 : "Choose what happens to the videos already in the library."}
+                        </span>
+                    {:else if !libraryConflict}
+                        <span class="library-conflict__hint">
+                            Already have a named folder for this channel? Consolidate with it above instead, to keep its names.
                         </span>
                     {/if}
                     <button class="primary-action" type="button" on:click={createCase} disabled={!targetChannelName.trim() || actionBusy || (libraryConflict && libraryChoice !== "move")}>
@@ -3070,6 +3115,11 @@
     .attach-summary dt { color: var(--muted, var(--text-muted)); font-size: 9px; }
     .attach-summary dd { margin: 2px 0 0; font-size: 15px; font-weight: 700; }
     .attach-summary .attention dd { color: var(--warning, #d5bd74); }
+    .attach-summary .name-examples { margin: 0; }
+    .attach-confirm { display: grid; gap: 8px; padding: 9px; border: 1px solid var(--warning, #d5bd74); font-size: 12px; }
+    .take-names { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 8px; align-items: start; }
+    .take-names span { display: grid; gap: 2px; }
+    .take-names small { color: var(--muted, var(--text-muted)); font-size: 10px; }
     .attach-summary details { max-height: 180px; overflow: auto; }
     .attach-summary summary { cursor: pointer; font-size: 11px; font-weight: 700; }
     .attach-summary ul { display: grid; gap: 3px; padding: 0; margin: 6px 0 0; list-style: none; }
