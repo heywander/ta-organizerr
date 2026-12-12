@@ -26,6 +26,8 @@
     let destroyed = false;
     let loadedFor = "";
     let wasRunning = false;
+    // After "Run a scan now": keep re-reading until the videos have left.
+    let scanWaits = 0;
 
     $: key = `${caseId}:${String(refreshKey)}`;
     $: if (caseId && key !== loadedFor) {
@@ -42,6 +44,7 @@
     $: prepared = Number(status?.prepared) || 0;
     $: waiting = Number(status?.prepared_still_in_folder) || 0;
     $: returned = Number(status?.returned) || 0;
+    $: taken = Number(status?.prepared_taken) || 0;
     $: held = (Array.isArray(status?.held) ? status?.held : []) as Record<string, any>[];
     $: version = String(status?.tubearchivist_version || "");
     $: untestedVersion = Boolean(version) && !/^v?0\.5\./.test(version);
@@ -155,6 +158,39 @@
         } finally {
             working = false;
         }
+    }
+
+    async function runScan() {
+        working = true;
+        failure = null;
+        try {
+            const response = await fetch("/api/scan", { method: "POST" });
+            if (!response.ok) throw new Error(`The server answered ${response.status}`);
+            notice = "Scan started. On a large library it takes a few minutes; this panel updates when the videos have left.";
+            scanWaits = 80;
+            waitForScan();
+        } catch (value) {
+            failure = value instanceof Error ? value.message : String(value);
+        } finally {
+            working = false;
+        }
+    }
+
+    function waitForScan() {
+        if (destroyed || scanWaits <= 0) return;
+        if (timer) clearTimeout(timer);
+        timer = setTimeout(async () => {
+            scanWaits -= 1;
+            const before = returned;
+            await load();
+            if ((Number(status?.returned) || 0) > before) {
+                scanWaits = 0;
+                notice = `${videos((Number(status?.returned) || 0) - before)} left this investigation and are ordinary library videos again.`;
+                dispatch("changed");
+                return;
+            }
+            waitForScan();
+        }, 8000);
     }
 
     async function startImport() {
@@ -297,7 +333,24 @@
             </div>
         {/if}
 
-        {#if prepared > 0 && !job}
+        {#if taken > 0 && !job}
+            <div class="send-back__confirm">
+                <strong>TubeArchivist has taken {videos(taken)}.</strong>
+                <span>
+                    One step is left: a scan. It moves them out of this investigation and links
+                    them under TubeArchivist's own titles. Until then they are listed below as
+                    "Taken by TubeArchivist" and cannot be renamed or checked here.
+                </span>
+                <div class="send-back__actions">
+                    <button class="button-primary" type="button" on:click={runScan} disabled={working || scanWaits > 0}>
+                        <i class="bi bi-arrow-repeat" class:spin={scanWaits > 0} aria-hidden="true"></i>
+                        {scanWaits > 0 ? "Scan running…" : "Run a scan now"}
+                    </button>
+                </div>
+            </div>
+        {/if}
+
+        {#if waiting > 0 && !job}
             <ol class="send-back__next">
                 <li>Press <strong>Start TubeArchivist's import</strong>. It is the same as <strong>Settings → Actions → Manual media files import</strong> in TubeArchivist, which also shows its progress. It imports everything in the import folder, not only these videos.</li>
                 <li>When it has finished, run a scan here or wait for the next one. Each video TubeArchivist took leaves this investigation and is linked under its own name; its old link is removed.</li>

@@ -284,6 +284,76 @@ class StartingTheImportTests(HandbackCase):
         self.assertIn("needs an admin token", str(raised.exception))
 
 
+class WhileTubeArchivistHasThemTests(HandbackCase):
+    """Between TubeArchivist's import and the next scan."""
+
+    def taken(self) -> None:
+        self.send()
+        for path in self.import_dir.iterdir():
+            path.unlink()
+        # The import wrote the file again where the original was.
+        for video_id in (VIDEO_ID, SECOND_VIDEO_ID):
+            source = self.source_dir / SOURCE_CHANNEL_ID / f"{video_id}.mp4"
+            data = source.read_bytes()
+            os.utime(source, ns=(1, 1))
+            source.write_bytes(data)
+
+    def test_status_says_how_many_tubearchivist_took(self) -> None:
+        self.taken()
+
+        status = handback.status(self.case)
+
+        self.assertEqual(
+            (status["prepared"], status["prepared_still_in_folder"], status["prepared_taken"]),
+            (2, 0, 2),
+        )
+
+    def test_a_play_check_leaves_them_alone(self) -> None:
+        self.taken()
+
+        with self.assertRaises(recovered_channels.RecoveredChannelError) as raised:
+            recovered_channels.start_inspection(
+                self.case, rescan=True, background=False, scope="linked"
+            )
+
+        self.assertIn("already been checked", str(raised.exception))
+        self.assertEqual(self.item(VIDEO_ID)["inspection_status"], "completed")
+        self.assertEqual(recovered_channels.get_case(self.case)["counts"]["linked_checkable"], 0)
+
+    def test_renaming_says_why_it_is_not_possible(self) -> None:
+        self.taken()
+
+        with self.assertRaises(recovered_channels.RecoveredChannelError) as raised:
+            recovered_channels.update_item_metadata(
+                self.case, self.item(VIDEO_ID)["item_id"], {"manual_title": "Another title"}
+            )
+
+        self.assertEqual(raised.exception.status, 409)
+        self.assertIn("on its way to TubeArchivist", str(raised.exception))
+
+    def test_the_scan_still_hands_them_over_whatever_a_check_said(self) -> None:
+        self.taken()
+        with db.get_db() as conn:
+            conn.execute(
+                "UPDATE recovered_channel_items SET inspection_status = 'inconclusive', "
+                "health_tier = 'inconclusive' WHERE case_id = ?",
+                (self.case,),
+            )
+            conn.commit()
+        titles = {VIDEO_ID: "Wolves In Sheep's Clothing", SECOND_VIDEO_ID: "Renegotiation"}
+
+        released = handback.release_returned({
+            video_id: {"title": title, "channel_name": FOLDER, "channel_id": SOURCE_CHANNEL_ID,
+                       "published": "2020-10-14", "is_live": False}
+            for video_id, title in titles.items()
+        })
+
+        self.assertEqual(released, 2)
+        self.assertEqual(self.items(self.case), [])
+        counts = recovered_channels.get_case(self.case)["counts"]
+        self.assertEqual((counts["total"], counts["returned"]), (0, 2))
+
+
 class WithdrawTests(HandbackCase):
     def test_takes_back_only_what_is_still_there(self) -> None:
         self.send()

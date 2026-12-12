@@ -150,6 +150,9 @@ def status(case_id: str) -> dict[str, Any]:
         # Prepared videos whose copy is still in the import folder, so
         # TubeArchivist's import has not taken them yet.
         "prepared_still_in_folder": waiting,
+        # Prepared videos whose copy is gone: TubeArchivist has taken them. A
+        # scan finishes the handover; until then they still sit in the case.
+        "prepared_taken": sum(1 for _row, reason in reasons if reason == "prepared") - waiting,
         "returned": int(returned),
         "held": [
             {"reason": key, "videos": total, "message": _REASONS[key]}

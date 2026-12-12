@@ -1550,7 +1550,19 @@
         );
     }
 
+    /**
+     * A copy of this video went to TubeArchivist. Its import writes the file
+     * again where the original is, so until the next scan hands the video
+     * over, the usual "the source changed" alarm is expected, not a fault.
+     */
+    function withTubeArchivist(item: RecoveredChannelItem): boolean {
+        return item.handback_status === "prepared";
+    }
+
     function linkStatusLabel(item: RecoveredChannelItem): string {
+        if (withTubeArchivist(item) && item.link_status === "source_invalid") {
+            return "Taken by TubeArchivist";
+        }
         const labels: Record<string, string> = {
             healthy: "Healthy link",
             missing: item.repairable_link
@@ -1569,6 +1581,11 @@
     }
 
     function linkStatusExplanation(item: RecoveredChannelItem): string {
+        if (withTubeArchivist(item)) {
+            return item.link_status === "source_invalid"
+                ? "TubeArchivist imported this video and wrote its file again, which is expected. It leaves this investigation at the next scan and is then named by TubeArchivist's title."
+                : "A copy is in TubeArchivist's import folder. Nothing changes here until TubeArchivist has imported it and a scan has run.";
+        }
         const explanations: Record<string, string> = {
             healthy: "The managed path is a symlink to the expected immutable source.",
             missing: item.repairable_link
@@ -1891,7 +1908,13 @@
     $: linkedChecked = numeric(investigation?.counts?.linked_checked);
     $: linkedPlayable = numeric(investigation?.counts?.linked_playable);
     $: linkedDamaged = numeric(investigation?.counts?.linked_damaged);
-    $: linkedUnchecked = Math.max(0, publishedCount - linkedChecked);
+    // Videos on their way to TubeArchivist are not checked, so not counted.
+    $: linkedCheckable = numeric(investigation?.counts?.linked_checkable, publishedCount);
+    $: linkedInTransit = Math.max(0, publishedCount - linkedCheckable);
+    $: linkedUnchecked = Math.max(
+        0,
+        linkedCheckable - Math.max(0, linkedChecked - linkedInTransit),
+    );
     $: dirtyExpectedDurationItems = unresolvedItems.filter(
         expectedDurationChanged,
     );
@@ -2996,7 +3019,7 @@
                     </div>
                 {/if}
 
-                {#if publishedCount > 0}
+                {#if publishedCount > 0 && (linkedCheckable > 0 || linkedCheckRunning)}
                     <section class="published-health play-check" aria-labelledby="play-check-heading">
                         <header>
                             <div>
@@ -3035,11 +3058,13 @@
                                     <i class="bi bi-activity" aria-hidden="true"></i>
                                     Check {linkedUnchecked} {linkedUnchecked === 1 ? "video" : "videos"}
                                 </button>
-                            {:else}
+                            {:else if linkedCheckable > 0}
                                 <button type="button" on:click={() => startLinkedCheck(true)} disabled={actionBusy || sendBackRunning || Boolean(activeJob && !terminalJobStatuses.has(jobStatus(activeJob)))}>
                                     <i class="bi bi-arrow-repeat" aria-hidden="true"></i>
-                                    Check all {publishedCount} again
+                                    Check all {linkedCheckable} again
                                 </button>
+                            {:else}
+                                <span class="library-conflict__hint">These videos are with TubeArchivist. There is nothing to check here until a scan has run.</span>
                             {/if}
                         </div>
                     </section>
@@ -3078,10 +3103,12 @@
                                     {#if item.handback_status === "prepared"}
                                         <span class="play-badge">Waiting for TubeArchivist</span>
                                     {/if}
-                                    <span class="play-badge" class:play-badge--good={["completed", "inconclusive"].includes(item.inspection_status) && isLikelyUsable(item)} class:play-badge--bad={["completed", "inconclusive"].includes(item.inspection_status) && !isLikelyUsable(item)}>{playLabel(item)}</span>
+                                    {#if !withTubeArchivist(item)}
+                                        <span class="play-badge" class:play-badge--good={["completed", "inconclusive"].includes(item.inspection_status) && isLikelyUsable(item)} class:play-badge--bad={["completed", "inconclusive"].includes(item.inspection_status) && !isLikelyUsable(item)}>{playLabel(item)}</span>
+                                    {/if}
                                 </div>
                                 <p>{linkStatusExplanation(item)}</p>
-                                {#if investigation?.id && item.link_status === "healthy"}
+                                {#if investigation?.id && item.link_status === "healthy" && !withTubeArchivist(item)}
                                     <RecoveredVideoDetails caseId={investigation.id} {item} suggestion={waybackVideos[item.video_id] ?? null} disabled={actionBusy || Boolean(activeJob && !terminalJobStatuses.has(jobStatus(activeJob)))} on:saved={handleVideoDetailsSaved} />
                                 {/if}
                                 <div class="published-link-path"><span>Source</span><code>{item.path}</code></div>
@@ -3092,7 +3119,7 @@
                                 {#if item.actual_link_target || item.symlink_target}
                                     <div class="published-link-path"><span>Actual symlink target</span><code>{item.actual_link_target || item.symlink_target}</code></div>
                                 {/if}
-                                {#if item.source_integrity_error}
+                                {#if item.source_integrity_error && !withTubeArchivist(item)}
                                     <div class="published-link-path published-link-path--danger"><span>Source integrity</span><code>{item.source_integrity_error}</code></div>
                                 {/if}
                                 {#if item.database_owner_error}
@@ -3112,7 +3139,7 @@
                                         ariaLabel={`More actions for ${item.filename || item.video_id}`}
                                         on:select={(event) => runPublishedMenuAction(item, event.detail)}
                                     />
-                                    {#if !canRepairPublishedLink(item) && item.link_status !== "healthy"}
+                                    {#if !canRepairPublishedLink(item) && item.link_status !== "healthy" && !withTubeArchivist(item)}
                                         <span class="automatic-repair-blocked"><i class="bi bi-shield-lock" aria-hidden="true"></i> Automatic repair blocked</span>
                                     {/if}
                                 </div>

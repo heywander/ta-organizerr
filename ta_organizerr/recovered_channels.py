@@ -1991,6 +1991,7 @@ def get_case(case_id: str) -> dict[str, Any]:
                    SUM(CASE WHEN organized_path IS NULL THEN 1 ELSE 0 END) AS remaining,
                    SUM(CASE WHEN organized_path IS NULL AND inspection_status IN ('completed', 'inconclusive') THEN 1 ELSE 0 END) AS remaining_finished,
                    SUM(CASE WHEN organized_path IS NOT NULL THEN 1 ELSE 0 END) AS organized,
+                   SUM(CASE WHEN organized_path IS NOT NULL AND handback_status IS NULL THEN 1 ELSE 0 END) AS linked_checkable,
                    SUM(CASE WHEN organized_path IS NOT NULL AND inspection_status IN ('completed', 'inconclusive') THEN 1 ELSE 0 END) AS linked_checked,
                    SUM(CASE WHEN organized_path IS NOT NULL AND health_tier IN ('clear', 'minimal') THEN 1 ELSE 0 END) AS linked_playable,
                    SUM(CASE WHEN organized_path IS NOT NULL AND health_tier IN ('serious', 'inconclusive') THEN 1 ELSE 0 END) AS linked_damaged
@@ -2740,6 +2741,13 @@ def update_item_metadata(
                 raise RecoveredChannelError(
                     "Wait for the active job before editing video details", 409
                 )
+            if row["handback_status"] == "prepared":
+                raise RecoveredChannelError(
+                    "This video is on its way to TubeArchivist, so its name cannot be changed "
+                    "here. After the next scan it is an ordinary library video, named by "
+                    "TubeArchivist's title.",
+                    409,
+                )
             if (
                 "manual_title" in changes
                 and changes["manual_title"] != row["manual_title"]
@@ -3337,7 +3345,9 @@ def start_inspection(
     if scope not in {"unpublished", "linked"}:
         raise RecoveredChannelError("scope must be unpublished or linked")
     linked = scope == "linked"
-    published = "IS NOT NULL" if linked else "IS NULL"
+    # A video on its way to TubeArchivist is not checked: its import rewrites
+    # the file, so a check in between could only report that it changed.
+    published = "IS NOT NULL AND handback_status IS NULL" if linked else "IS NULL"
     _recover_orphaned_jobs()
     _sync_case_inventory(case_id)
     with get_db() as conn:
