@@ -309,12 +309,55 @@ What happens next depends on whether the folder covered every video:
 - **Every video already had a link.** There is nothing to inspect or
   publish, so the investigation opens on the list of its videos.
 
+**Better names later.** A title taken from a folder name is a placeholder.
+If [Names from Wayback](#find-lost-names-in-the-wayback-machine) finds the
+real title, **Use all N names** replaces the placeholder; a title you typed
+yourself is kept. Whenever a video's title or date changes, its link in
+the library is renamed to match: the link becomes
+`2020-10-14 - Real Title [videoID].mp4` in the channel folder, and the old
+`2020-10-14_-_Old_Title/` folder is removed if the link was all it held.
+
 **Do these videos play?** A link only proves that the file is there. On the
 list of videos, **Check N videos** decodes every linked file from start to
 end, one at a time, on the server. You can leave the page; **Recovery →
 Jobs** shows progress. Each video is then marked **Plays cleanly** or with
 what was found, and **Check all again** repeats it. The check changes
 nothing: no link, name or decision.
+
+**Send back to TubeArchivist.** TubeArchivist's API cannot be given a
+video's title or date; the only way a video YouTube no longer has can
+enter it is its import folder. On the list of videos:
+
+1. **Prepare N videos** copies each ready video into the import folder
+   with a small file holding its title, date and channel, and a thumbnail
+   taken from the video. Every copy is compared with the file that was
+   checked, because TubeArchivist puts the imported file where the original
+   is now.
+2. **Start TubeArchivist's import** runs TubeArchivist's "Manual media
+   files import", the same as pressing it under **Settings → Actions**
+   there. It imports everything in the import folder. For each video it
+   asks YouTube first and uses YouTube's details if the video is still
+   online; otherwise it uses the file TubeSorter wrote.
+3. At the next scan, every video TubeArchivist took leaves the
+   investigation. It is linked like any other video, under
+   `Channel/2020-10-14 - Title/`, and its old link is removed.
+
+The first time, use **Try one video first**: it sends only the smallest
+ready video, so you can see one go through TubeArchivist's import before
+sending the rest.
+
+A video is ready when it has a title and a date, is an `.mp4`, and passed
+"Do these videos play?". The panel says what holds the others back.
+TubeArchivist's import stops at the first file it cannot read, which is
+why damaged videos are not offered, and it re-encodes anything that is not
+an `.mp4`. **Take the copies back out** undoes step 1 for copies
+TubeArchivist has not taken yet. Until step 3 nothing in the library
+changes.
+
+This needs TubeSorter's `import` folder to be TubeArchivist's
+`cache/import` folder, enough room there for the copies, and an admin API
+token for step 2. If YouTube turns TubeArchivist away as a bot, its import
+stops part-way; start it again later.
 
 Either way the downloads are not touched, and File health keeps checking
 the videos TubeArchivist still manages. If the old folder is left behind

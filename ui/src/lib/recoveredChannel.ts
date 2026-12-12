@@ -50,6 +50,10 @@ export type RecoveredChannelItem = {
     manual_published?: string;
     metadata_source_url?: string;
     metadata_notes?: string;
+    /** The title was read back from an old library folder; a better one may replace it. */
+    name_from_folder?: boolean;
+    /** "prepared": a copy waits in TubeArchivist's import folder. */
+    handback_status?: string;
     [key: string]: unknown;
 };
 
@@ -334,6 +338,8 @@ export function normalizeRecoveredChannelItem(
         manual_published: text(raw.manual_published) || undefined,
         metadata_source_url: text(raw.metadata_source_url) || undefined,
         metadata_notes: text(raw.metadata_notes) || undefined,
+        name_from_folder: raw.name_from_folder === true,
+        handback_status: text(raw.handback_status) || undefined,
     };
 }
 

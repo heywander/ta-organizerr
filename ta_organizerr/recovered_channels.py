@@ -37,6 +37,7 @@ from .media_reservations import (
     reserve_media,
 )
 from .utils import (
+    NAME_FROM_FOLDER_NOTE,
     extract_id_from_filename,
     is_valid_youtube_id,
     is_video,
@@ -70,7 +71,7 @@ _OWNER_ROWS = "(status IS NULL OR status != 'missing')"
 _FOLDER_NAME_RE = re.compile(r"^(\d{4}-\d{2}-\d{2}) - (.+)$")
 _OLD_FOLDER_NAME_RE = re.compile(r"^(\d{4}-\d{2}-\d{2})_-_(.+)$")
 _TRAILING_ID_RE = re.compile(r"\s*\[[A-Za-z0-9_-]{11}\]$")
-_NAME_FROM_FOLDER_NOTE = "Date and title taken from the name of the existing library folder."
+_NAME_FROM_FOLDER_NOTE = NAME_FROM_FOLDER_NOTE
 
 _runtime_lock = threading.RLock()
 _threads: dict[str, threading.Thread] = {}
@@ -629,6 +630,12 @@ def _item_row(row: sqlite3.Row) -> dict[str, Any]:
         "manual_published": row["manual_published"],
         "metadata_source_url": row["metadata_source_url"],
         "metadata_notes": row["metadata_notes"],
+        # The title is what survived as a folder name, so a better one found
+        # later (a Wayback copy of the page) may replace it.
+        "name_from_folder": row["metadata_notes"] == _NAME_FROM_FOLDER_NOTE,
+        # "prepared": a copy waits in TubeArchivist's import folder.
+        "handback_status": row["handback_status"] if "handback_status" in row.keys() else None,
+        "handback_error": row["handback_error"] if "handback_error" in row.keys() else None,
         "created_at": row["created_at"],
         "updated_at": row["updated_at"],
         "reference_repair_count": (
@@ -805,6 +812,8 @@ def _job_row(row: sqlite3.Row) -> dict[str, Any]:
         elif row["kind"] == "inspect":
             # ``linked`` checks videos that already have a link in the library.
             scope = payload.get("scope", "unpublished")
+        else:
+            scope = payload.get("scope")
     return {
         "job_id": row["job_id"],
         "case_id": row["case_id"],
@@ -1991,6 +2000,17 @@ def get_case(case_id: str) -> dict[str, Any]:
         ).fetchone()
         active = _active_job(conn, case_id)
         counts = {key: int(counts_row[key] or 0) for key in counts_row.keys()}
+        counts["handback_prepared"] = int(conn.execute(
+            "SELECT COUNT(*) FROM recovered_channel_items "
+            "WHERE case_id = ? AND handback_status = 'prepared'",
+            (case_id,),
+        ).fetchone()[0])
+        # A video TubeArchivist took back leaves the case; only its event stays.
+        counts["returned"] = int(conn.execute(
+            "SELECT COUNT(*) FROM recovered_channel_events "
+            "WHERE case_id = ? AND event = 'video_returned'",
+            (case_id,),
+        ).fetchone()[0])
         counts["repair_needed"] = _repair_needed_count(conn, row)
         case = _case_row(row)
         case["repair_needed"] = counts["repair_needed"]
@@ -2650,6 +2670,27 @@ def _managed_root_for_direct_link(
     )
 
 
+def _managed_root_for_nested_link(
+    organized: Path, component: str
+) -> tuple[Path, Path] | None:
+    """Locate a link that sits in a folder of its own inside the channel folder.
+
+    Links brought in from an existing library folder look like
+    ``<channel>/<date and title>/video.mp4``. Returns the managed root and the
+    path below the channel folder, or ``None`` for anything else.
+    """
+    for root in (TARGET_DIR, HIDDEN_DIR):
+        try:
+            relative = organized.relative_to(root / component)
+        except ValueError:
+            continue
+        if len(relative.parts) >= 2 and all(
+            part not in {"", ".", ".."} for part in relative.parts
+        ):
+            return root, relative
+    return None
+
+
 def update_item_metadata(
     case_id: str,
     item_id: str,
@@ -2663,6 +2704,11 @@ def update_item_metadata(
     first, the database is switched to it in one transaction, and only then
     is the old name removed, so the database never points at a missing link.
     The immutable source file is never touched.
+
+    A link brought in from an existing folder sits in a folder of its own,
+    named by the old title. A new name replaces it the same way: the titled
+    link is created in the channel folder, and the old link is removed along
+    with its folder if that leaves the folder empty.
     """
     if not isinstance(data, dict) or not data:
         raise RecoveredChannelError("Request body must be a non-empty object")
@@ -2694,6 +2740,14 @@ def update_item_metadata(
                 raise RecoveredChannelError(
                     "Wait for the active job before editing video details", 409
                 )
+            if (
+                "manual_title" in changes
+                and changes["manual_title"] != row["manual_title"]
+                and "metadata_notes" not in changes
+                and row["metadata_notes"] == _NAME_FROM_FOLDER_NOTE
+            ):
+                # The title no longer comes from the folder name.
+                changes["metadata_notes"] = None
             merged = {**{key: row[key] for key in row.keys()}, **changes}
             old_name = _item_link_name(row)
             new_name = _item_link_name(merged)
@@ -2707,6 +2761,11 @@ def update_item_metadata(
                 if organized is not None
                 else None
             )
+            nested_entry: Path | None = None
+            if organized is not None and managed_root is None:
+                nested = _managed_root_for_nested_link(organized, case["target_component"])
+                if nested is not None:
+                    managed_root, nested_entry = nested
             needs_link_rename = bool(
                 organized is not None and managed_root is not None and old_name != new_name
             )
@@ -2739,7 +2798,7 @@ def update_item_metadata(
                         **changes,
                         "link_renamed": False,
                         "link_kept_reason": (
-                            "The link is not a direct entry of the recovered folder"
+                            "The link is outside the recovered channel folder"
                             if organized is not None
                             and managed_root is None
                             and old_name != new_name
@@ -2771,6 +2830,7 @@ def update_item_metadata(
         destination = managed_root / component / new_name
         root_fd: int | None = None
         component_fd: int | None = None
+        nested_fds: list[int] = []
         try:
             with media_mutation_guard(
                 paths=(organized, destination),
@@ -2779,7 +2839,17 @@ def update_item_metadata(
                 root_fd, component_fd = _open_managed_component(
                     managed_root, component, create=False
                 )
-                old_state = _link_state_at(component_fd, old_name)
+                # Where the existing link is: the channel folder itself, or a
+                # folder of its own below it. Every step down is opened
+                # without following links.
+                old_dir_fd = component_fd
+                old_entry = old_name
+                if nested_entry is not None:
+                    for directory in nested_entry.parts[:-1]:
+                        old_dir_fd = os.open(directory, _DIRECTORY_FLAGS, dir_fd=old_dir_fd)
+                        nested_fds.append(old_dir_fd)
+                    old_entry = nested_entry.name
+                old_state = _link_state_at(old_dir_fd, old_entry)
                 resolved_target = resolve_media_source(organized)
                 if (
                     old_state is None
@@ -2888,11 +2958,22 @@ def update_item_metadata(
                 # The database now owns the new name. Retire exactly the link
                 # inode verified above; anything else at the old name stays.
                 _remove_created_symlink_at(
-                    component_fd,
-                    old_name,
+                    old_dir_fd,
+                    old_entry,
                     link_target,
                     (old_state["device"], old_state["inode"]),
                 )
+                if nested_entry is not None:
+                    # Take the old video folder away if the link was all it
+                    # held. Anything else in it (a poster, notes) keeps it.
+                    parents = [component_fd, *nested_fds[:-1]]
+                    for parent_fd, directory in reversed(
+                        list(zip(parents, nested_entry.parts[:-1]))
+                    ):
+                        try:
+                            os.rmdir(directory, dir_fd=parent_fd)
+                        except OSError:
+                            break
         except MediaReservationConflict as exc:
             raise RecoveredChannelError(str(exc), 409) from exc
         except OSError as exc:
@@ -2900,6 +2981,8 @@ def update_item_metadata(
                 f"Could not safely rename the recovered link: {exc}", 409
             ) from exc
         finally:
+            for descriptor in reversed(nested_fds):
+                os.close(descriptor)
             if component_fd is not None:
                 os.close(component_fd)
             if root_fd is not None:
@@ -3174,15 +3257,15 @@ def _settle_case_after_job(conn: sqlite3.Connection, case_id: str, job_id: str) 
     """Put the case where it stands once a job has ended.
 
     Inspecting unpublished videos leads to review. Checking videos that
-    already have links decides nothing, so the case returns to the status it
-    had before the check started.
+    already have links, or preparing videos for TubeArchivist, decides
+    nothing, so the case returns to the status it had before.
     """
     row = conn.execute(
         "SELECT payload_json FROM recovered_channel_jobs WHERE job_id = ?", (job_id,)
     ).fetchone()
     payload = _decode_json(row["payload_json"], {}) if row is not None else {}
     status = "review"
-    if isinstance(payload, dict) and payload.get("scope") == "linked":
+    if isinstance(payload, dict) and payload.get("scope") in {"linked", "handback"}:
         resume = payload.get("resume_status")
         status = resume if isinstance(resume, str) and resume else "review"
     conn.execute(

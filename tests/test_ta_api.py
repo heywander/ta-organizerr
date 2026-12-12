@@ -199,6 +199,43 @@ class RedownloadClientTests(unittest.TestCase):
         get.assert_not_called()
         delete.assert_not_called()
 
+    def test_starting_the_manual_import_uses_the_call_of_the_running_version(self) -> None:
+        started = _response(200, {"task_id": "abc", "status": True, "task_name": "manual_import"})
+        with (
+            patch.object(ta_api, "get_version", return_value=((0, 5, 12), "v0.5.12")),
+            patch("ta_organizerr.ta_api.requests.post", return_value=started) as post,
+        ):
+            self.assertEqual(ta_api.start_manual_import(), "abc")
+        self.assertTrue(post.call_args.args[0].endswith("/appsettings/manual-import/"))
+        self.assertEqual(
+            post.call_args.kwargs["json"], {"ignore_error": False, "prefer_local": False}
+        )
+
+        with (
+            patch.object(ta_api, "get_version", return_value=((0, 5, 8), "v0.5.8")),
+            patch("ta_organizerr.ta_api.requests.post", return_value=started) as post,
+        ):
+            self.assertEqual(ta_api.start_manual_import(), "abc")
+        self.assertTrue(post.call_args.args[0].endswith("/task/by-name/manual_import/"))
+        self.assertNotIn("json", post.call_args.kwargs)
+
+        with (
+            patch.object(ta_api, "get_version", return_value=((0, 5, 12), "v0.5.12")),
+            patch("ta_organizerr.ta_api.requests.post", return_value=_response(404)),
+        ):
+            with self.assertRaisesRegex(ta_api.TaApiError, "Settings → Actions"):
+                ta_api.start_manual_import()
+
+    def test_knows_whether_a_manual_import_is_running(self) -> None:
+        for results, expected in (
+            ([], False),
+            ([{"status": "SUCCESS"}], False),
+            ([{"status": "SUCCESS"}, {"status": "STARTED"}], True),
+            ([{"status": "PENDING"}], True),
+        ):
+            with patch("ta_organizerr.ta_api.requests.get", return_value=_response(200, results)):
+                self.assertEqual(ta_api.manual_import_running(), expected)
+
     def test_missing_records_are_none_and_errors_are_raised(self) -> None:
         with patch("ta_organizerr.ta_api.requests.get", return_value=_response(404)):
             self.assertIsNone(ta_api.get_video("abcdefghijk"))

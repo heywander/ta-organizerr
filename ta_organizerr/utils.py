@@ -19,6 +19,12 @@ _MAX_COMPONENT_LENGTH = 200
 _SAFE_COMPONENT_FALLBACK = "untitled"
 
 
+# Recorded on a recovered video whose title and date were read back from the
+# name of an existing library folder. Such a title is a placeholder: the
+# folder name lost its punctuation, so a better title found later replaces it.
+NAME_FROM_FOLDER_NOTE = "Date and title taken from the name of the existing library folder."
+
+
 def is_video(path: str | Path) -> bool:
     p = Path(path) if isinstance(path, str) else path
     return p.suffix.lower() in _VIDEO_EXTENSIONS

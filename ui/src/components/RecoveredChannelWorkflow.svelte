@@ -3,6 +3,7 @@
     import ChannelReport from "./ChannelReport.svelte";
     import RecoveredChannelRename from "./RecoveredChannelRename.svelte";
     import RecoveredVideoDetails from "./RecoveredVideoDetails.svelte";
+    import SendBackPanel from "./SendBackPanel.svelte";
     import WaybackNames from "./WaybackNames.svelte";
     import HelpNote from "./ui/HelpNote.svelte";
     import RowMenu from "./ui/RowMenu.svelte";
@@ -148,6 +149,8 @@
     // Opened when the server refuses to start an investigation, so the reason
     // (what is in the folder, the records and TubeArchivist) is on screen.
     let reportOpen = false;
+    // Copies are being made for TubeArchivist; its panel follows that job.
+    let sendBackRunning = false;
 
     function asRecord(value: unknown): Record<string, unknown> {
         return value && typeof value === "object" && !Array.isArray(value)
@@ -337,7 +340,13 @@
             step = isLinkedCheck(current) ? "complete" : kind === "organize" ? "plan" : "inspect";
             return;
         }
-        if (everythingAlreadyLinked()) {
+        if (
+            everythingAlreadyLinked() ||
+            sendBackRunning ||
+            // Every video went back to TubeArchivist: nothing is left to do.
+            (numeric(investigation.counts?.total, -1) === 0 &&
+                numeric(investigation.counts?.returned) > 0)
+        ) {
             step = "complete";
             return;
         }
@@ -402,6 +411,11 @@
         investigation = next;
         targetChannelName = next.channel_name || targetChannelName;
         activeJob = next.active_job || null;
+        if (activeJob && text(activeJob.kind) === "handback") {
+            // The send-back panel watches this one; here it only means "busy".
+            activeJob = null;
+            sendBackRunning = true;
+        }
         activeJobKind = inferJobKind(activeJob);
         if (refreshItems || items.length === 0) {
             await loadItems(true);
@@ -2952,6 +2966,8 @@
                     <span>
                         {#if organizationOutcomeWarning}
                             <strong>Publication batch finished with exceptions.</strong> {remainingCount} {remainingCount === 1 ? "video remains" : "videos remain"} unpublished; review the warning and remaining work.
+                        {:else if totalCount === 0 && numeric(investigation?.counts?.returned) > 0}
+                            <strong>Every video is back in TubeArchivist.</strong> This investigation has none left; they are ordinary library videos again.
                         {:else if remainingCount > 0}
                             <strong>Publication batch complete; investigation still open.</strong> {remainingCount} {remainingCount === 1 ? "video remains" : "videos remain"} unpublished for later review.
                         {:else}
@@ -3015,18 +3031,28 @@
                                     Stop the check
                                 </button>
                             {:else if linkedUnchecked > 0}
-                                <button class="primary-action" type="button" on:click={() => startLinkedCheck(false)} disabled={actionBusy || Boolean(activeJob && !terminalJobStatuses.has(jobStatus(activeJob)))}>
+                                <button class="primary-action" type="button" on:click={() => startLinkedCheck(false)} disabled={actionBusy || sendBackRunning || Boolean(activeJob && !terminalJobStatuses.has(jobStatus(activeJob)))}>
                                     <i class="bi bi-activity" aria-hidden="true"></i>
                                     Check {linkedUnchecked} {linkedUnchecked === 1 ? "video" : "videos"}
                                 </button>
                             {:else}
-                                <button type="button" on:click={() => startLinkedCheck(true)} disabled={actionBusy || Boolean(activeJob && !terminalJobStatuses.has(jobStatus(activeJob)))}>
+                                <button type="button" on:click={() => startLinkedCheck(true)} disabled={actionBusy || sendBackRunning || Boolean(activeJob && !terminalJobStatuses.has(jobStatus(activeJob)))}>
                                     <i class="bi bi-arrow-repeat" aria-hidden="true"></i>
                                     Check all {publishedCount} again
                                 </button>
                             {/if}
                         </div>
                     </section>
+                {/if}
+
+                {#if investigation?.id && (totalCount > 0 || numeric(investigation.counts?.returned) > 0)}
+                    <SendBackPanel
+                        caseId={investigation.id}
+                        busy={actionBusy || Boolean(activeJob && !terminalJobStatuses.has(jobStatus(activeJob)))}
+                        refreshKey={`${linkedChecked}:${publishedCount}:${items.filter((item) => item.manual_title).length}:${numeric(investigation.counts?.handback_prepared)}:${numeric(investigation.counts?.returned)}`}
+                        on:running={(event) => (sendBackRunning = event.detail)}
+                        on:changed={() => investigation?.id && loadCase(investigation.id, true)}
+                    />
                 {/if}
 
                 <section class="published-health" aria-labelledby="published-health-heading">
@@ -3049,6 +3075,9 @@
                                         <code>{item.video_id}</code>
                                     </div>
                                     <span data-status={item.link_status}>{linkStatusLabel(item)}</span>
+                                    {#if item.handback_status === "prepared"}
+                                        <span class="play-badge">Waiting for TubeArchivist</span>
+                                    {/if}
                                     <span class="play-badge" class:play-badge--good={["completed", "inconclusive"].includes(item.inspection_status) && isLikelyUsable(item)} class:play-badge--bad={["completed", "inconclusive"].includes(item.inspection_status) && !isLikelyUsable(item)}>{playLabel(item)}</span>
                                 </div>
                                 <p>{linkStatusExplanation(item)}</p>

@@ -12,7 +12,7 @@ import os
 from pathlib import Path
 from unittest.mock import patch
 
-from ta_organizerr import channel_report, db, recovered_channels, symlinks, ta_api, utils
+from ta_organizerr import channel_report, db, recovered_channels, symlinks, ta_api, utils, wayback
 
 from tests.test_recovered_channels import (
     SECOND_VIDEO_ID,
@@ -309,6 +309,103 @@ class CheckingLinkedVideos(LostChannelCase):
     def test_rejects_an_unknown_scope(self) -> None:
         with self.assertRaises(recovered_channels.RecoveredChannelError):
             recovered_channels.start_inspection(self.case, scope="everything")
+
+
+class BetterNamesReplaceFolderNames(LostChannelCase):
+    """A name read from an old folder is a placeholder, and the link follows the name."""
+
+    def setUp(self) -> None:
+        super().setUp()
+        plan = recovered_channels.build_attach_plan(SOURCE_CHANNEL_ID, actor="tester")
+        result = recovered_channels.apply_attach_plan(
+            plan["plan_token"], plan["confirmation"], actor="tester"
+        )
+        self.case = self.case_id(result["case"])
+        self.folder = self.target_dir / FOLDER
+
+    def item(self, video_id: str) -> dict:
+        return {item["video_id"]: item for item in self.items(self.case)}[video_id]
+
+    def suggest(self, video_id: str, title: str) -> None:
+        with db.get_db() as conn:
+            conn.execute(
+                "INSERT INTO wayback_video_names (channel_id, video_id, title, published, "
+                "published_precision, title_source_url) VALUES (?, ?, ?, '2020-10-14', 'day', ?)",
+                (SOURCE_CHANNEL_ID, video_id, title, "https://web.archive.org/web/2021/x"),
+            )
+            conn.commit()
+
+    def test_a_new_name_renames_the_link_and_removes_the_old_folder(self) -> None:
+        old_link = self.old_links[VIDEO_ID]
+        self.assertTrue(self.item(VIDEO_ID)["name_from_folder"])
+
+        updated = recovered_channels.update_item_metadata(
+            self.case, self.item(VIDEO_ID)["item_id"],
+            {"manual_title": "Wolves In Sheep's Clothing"}, actor="tester",
+        )
+
+        new_link = self.folder / f"2020-10-14 - Wolves In Sheep's Clothing [{VIDEO_ID}].mp4"
+        self.assertEqual(updated["organized_path"], str(new_link))
+        self.assertEqual(updated["link_status"], "healthy")
+        self.assertFalse(updated["name_from_folder"])
+        self.assertIsNone(updated["metadata_notes"])
+        self.assertTrue(new_link.is_symlink())
+        self.assertEqual(
+            os.readlink(new_link), str(self.host_source_dir / SOURCE_CHANNEL_ID / f"{VIDEO_ID}.mp4")
+        )
+        self.assertFalse(os.path.lexists(old_link))
+        self.assertFalse(old_link.parent.exists())
+        with db.get_db() as conn:
+            row = conn.execute("SELECT * FROM videos WHERE video_id = ?", (VIDEO_ID,)).fetchone()
+        self.assertEqual((row["symlink"], row["title"], row["status"]),
+                         (str(new_link), "Wolves In Sheep's Clothing", "recovered"))
+        # The other consolidated video was not touched.
+        self.assertTrue(self.old_links[SECOND_VIDEO_ID].is_symlink())
+
+    def test_the_old_folder_stays_when_it_holds_something_else(self) -> None:
+        poster = self.old_links[VIDEO_ID].parent / "poster.jpg"
+        poster.write_bytes(b"poster")
+
+        recovered_channels.update_item_metadata(
+            self.case, self.item(VIDEO_ID)["item_id"], {"manual_title": "A Better Title"},
+        )
+
+        self.assertFalse(os.path.lexists(self.old_links[VIDEO_ID]))
+        self.assertEqual(poster.read_bytes(), b"poster")
+
+    def test_notes_alone_do_not_move_the_link(self) -> None:
+        recovered_channels.update_item_metadata(
+            self.case, self.item(VIDEO_ID)["item_id"], {"metadata_notes": "checked by hand"},
+        )
+
+        self.assertTrue(self.old_links[VIDEO_ID].is_symlink())
+        self.assertEqual(self.item(VIDEO_ID)["organized_path"], str(self.old_links[VIDEO_ID]))
+
+    def test_a_wayback_name_replaces_a_folder_name_but_not_a_typed_one(self) -> None:
+        self.suggest(VIDEO_ID, "Wolves In Sheep's Clothing")
+        self.suggest(SECOND_VIDEO_ID, "Re: Negotiation")
+        recovered_channels.update_item_metadata(
+            self.case, self.item(SECOND_VIDEO_ID)["item_id"], {"manual_title": "My own title"},
+        )
+        self.assertEqual(wayback.get_lookup(SOURCE_CHANNEL_ID, self.case)["ready_for_case"], 1)
+
+        result = wayback.apply_suggestions(self.case, "tester")
+
+        self.assertEqual(result["applied"], 1)
+        self.assertEqual(result["failed"], [])
+        self.assertEqual(self.item(VIDEO_ID)["manual_title"], "Wolves In Sheep's Clothing")
+        self.assertEqual(self.item(VIDEO_ID)["manual_published"], "2020-10-14")
+        self.assertEqual(self.item(SECOND_VIDEO_ID)["manual_title"], "My own title")
+        self.assertTrue(
+            (self.folder / f"2020-10-14 - Wolves In Sheep's Clothing [{VIDEO_ID}].mp4").is_symlink()
+        )
+        self.assertEqual(wayback.get_lookup(SOURCE_CHANNEL_ID, self.case)["ready_for_case"], 0)
+
+    def test_a_suggestion_equal_to_the_folder_name_is_not_offered(self) -> None:
+        self.suggest(VIDEO_ID, "Wolves In Sheeps Clothing")
+
+        self.assertEqual(wayback.get_lookup(SOURCE_CHANNEL_ID, self.case)["ready_for_case"], 0)
+        self.assertEqual(wayback.apply_suggestions(self.case, "tester")["applied"], 0)
 
 
 class NamesFromLibraryEntries(RecoveredChannelTestCase):

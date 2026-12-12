@@ -172,7 +172,7 @@ def _call(method: str, path: str, *, expect_json: bool = True, **kwargs):
         return status, None
     if status in {401, 403}:
         raise TaApiError(
-            "TubeArchivist rejected the API token; re-downloads need an admin token"
+            "TubeArchivist rejected the API token; this needs an admin token"
         )
     if status >= 400 or status == 0:
         raise TaApiError(f"TubeArchivist answered with HTTP {status}")
@@ -269,6 +269,50 @@ def request_redownload(video_id: str) -> str | None:
         raise TaApiError("TubeArchivist has no download endpoint at this API_URL")
     task_id = payload.get("task_id") if isinstance(payload, dict) else None
     return task_id if isinstance(task_id, str) and task_id else None
+
+
+# TubeArchivist's "Manual media files import" got its own endpoint in v0.5.9;
+# before that it was started like any other task.
+_IMPORT_ENDPOINT_VERSION = (0, 5, 9)
+_RUNNING_TASK_STATES = {"PENDING", "STARTED", "RETRY"}
+
+
+def start_manual_import() -> str | None:
+    """Ask TubeArchivist to run its manual import once; return the task ID.
+
+    The import reads everything in TubeArchivist's import folder. It is the
+    only way a video YouTube no longer has can enter TubeArchivist: the API
+    has no call that creates a video or sets its title.
+    """
+    version, _raw = get_version()
+    if version is not None and version < _IMPORT_ENDPOINT_VERSION:
+        status, payload = _call("post", "/task/by-name/manual_import/")
+    else:
+        # ``prefer_local`` off: use YouTube when it still has the video, the
+        # file beside it otherwise. ``ignore_error`` off: a run that hits a
+        # problem stops and says so instead of skipping videos silently.
+        status, payload = _call(
+            "post",
+            "/appsettings/manual-import/",
+            json={"ignore_error": False, "prefer_local": False},
+        )
+    if status == 404:
+        raise TaApiError(
+            "This TubeArchivist has no call to start its import. Start it in "
+            "TubeArchivist under Settings → Actions."
+        )
+    task_id = payload.get("task_id") if isinstance(payload, dict) else None
+    return task_id if isinstance(task_id, str) else None
+
+
+def manual_import_running() -> bool:
+    """Whether a manual import is queued or running in TubeArchivist right now."""
+    _status, payload = _call("get", "/task/by-name/manual_import/")
+    results = payload if isinstance(payload, list) else []
+    return any(
+        isinstance(result, dict) and result.get("status") in _RUNNING_TASK_STATES
+        for result in results
+    )
 
 
 def get_download_item(video_id: str) -> dict | None:

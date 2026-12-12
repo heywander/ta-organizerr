@@ -108,7 +108,16 @@
     }
 
     // Offered only while the video has no name of its own.
-    $: offered = suggestion && suggestion.title && !stored(item.manual_title) ? suggestion : null;
+    // A name read back from an old folder lost its punctuation there, so an
+    // archived page's title is offered in its place; a typed name is kept.
+    $: replacesFolderName = Boolean(item.name_from_folder && stored(item.manual_title));
+    $: offered =
+        suggestion &&
+        suggestion.title &&
+        (!stored(item.manual_title) ||
+            (item.name_from_folder && suggestion.title !== item.manual_title))
+            ? suggestion
+            : null;
 
     async function useSuggestion() {
         if (!offered || saving || disabled) return;
@@ -130,7 +139,7 @@
 {#if offered}
     <div class="video-suggestion">
         <span class="video-suggestion__label">
-            <i class="bi bi-clock-history" aria-hidden="true"></i> Wayback
+            <i class="bi bi-clock-history" aria-hidden="true"></i> {replacesFolderName ? "Wayback, replaces the folder name" : "Wayback"}
         </span>
         <span class="video-suggestion__title" title={offered.title}>{offered.title}</span>
         <span class="video-suggestion__date">

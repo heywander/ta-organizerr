@@ -108,8 +108,9 @@
         if (
             !confirm(
                 `Use the Wayback name for ${ready} ${ready === 1 ? "video" : "videos"}?\n\n` +
-                    "Only videos without a name are filled in. Links that are already " +
-                    "published are renamed to match. Original downloads are not changed, and " +
+                    "Videos without a name are filled in, and names that were only read from " +
+                    "an old library folder are replaced. A name you typed is kept. Links that " +
+                    "are already published are renamed to match. Original downloads are not changed, and " +
                     "any name can be edited afterwards.",
             )
         )

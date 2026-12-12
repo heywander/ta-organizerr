@@ -4,7 +4,7 @@ from __future__ import annotations
 from flask import Blueprint, jsonify, request, session
 
 from ..auth import requires_auth
-from .. import channel_report, recovered_channels, reference_repair
+from .. import channel_report, handback, recovered_channels, reference_repair
 
 
 bp = Blueprint(
@@ -224,6 +224,35 @@ def api_recovered_channel_inspect(case_id: str):
         scope=scope,
     )
     return jsonify({"job": job}), 202
+
+
+@bp.get("/<case_id>/send-back")
+@requires_auth
+def api_recovered_channel_send_back_status(case_id: str):
+    """What could go back to TubeArchivist, what is waiting, what is held."""
+    return jsonify(handback.status(case_id))
+
+
+@bp.post("/<case_id>/send-back")
+@requires_auth
+def api_recovered_channel_send_back(case_id: str):
+    data = request.get_json(silent=True)
+    limit = data.get("limit") if isinstance(data, dict) else None
+    job = handback.start(case_id, actor=_actor(), background=True, limit=limit)
+    return jsonify({"job": job}), 202
+
+
+@bp.post("/<case_id>/send-back/import")
+@requires_auth
+def api_recovered_channel_send_back_import(case_id: str):
+    """Start TubeArchivist's own import of what is in its import folder."""
+    return jsonify(handback.start_import(case_id, actor=_actor()))
+
+
+@bp.post("/<case_id>/send-back/withdraw")
+@requires_auth
+def api_recovered_channel_send_back_withdraw(case_id: str):
+    return jsonify(handback.withdraw(case_id, actor=_actor()))
 
 
 @bp.get("/<case_id>/jobs/<job_id>")

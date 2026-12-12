@@ -43,7 +43,7 @@ from .config import (
 )
 from .db import get_db
 from .logging_util import log
-from .utils import is_valid_youtube_id
+from .utils import NAME_FROM_FOLDER_NOTE as _FOLDER_NAME_NOTE, is_valid_youtube_id
 
 
 _CHANNEL_ID_RE = re.compile(r"^UC[A-Za-z0-9_-]{22}$")
@@ -900,7 +900,8 @@ def _video_payload(row: sqlite3.Row) -> dict[str, Any]:
 def get_lookup(channel_id: str, case_id: str | None = None) -> dict[str, Any]:
     """Lookup state and everything found for a channel.
 
-    With a case, also how many of its still-unnamed videos have a suggestion.
+    With a case, also how many of its videos have a suggestion to take: those
+    still unnamed, and those named only from an old library folder.
     """
     channel_id = validate_channel_id(channel_id)
     with get_db() as conn:
@@ -913,9 +914,10 @@ def get_lookup(channel_id: str, case_id: str | None = None) -> dict[str, Any]:
                 JOIN wayback_video_names AS w
                   ON w.channel_id = c.source_channel_id AND w.video_id = i.video_id
                 WHERE i.case_id = ? AND c.source_channel_id = ?
-                  AND (i.manual_title IS NULL OR i.manual_title = '')
+                  AND (i.manual_title IS NULL OR i.manual_title = '' OR i.metadata_notes = ?)
+                  AND w.title IS NOT i.manual_title
                 """,
-                (case_id, channel_id),
+                (case_id, channel_id, _FOLDER_NAME_NOTE),
             ).fetchone()[0]
         status = conn.execute(
             "SELECT * FROM wayback_lookups WHERE channel_id = ?", (channel_id,)
@@ -968,8 +970,10 @@ def apply_suggestions(
     """Accept the suggested name for videos of a case that have none yet.
 
     Each one goes through the ordinary "name this video" path, so a published
-    link is renamed exactly as if the name had been typed in. A video that
-    already has a name is never overwritten.
+    link is renamed exactly as if the name had been typed in. A name a person
+    gave is never overwritten. A name that was only read back from an old
+    library folder is: it lost its punctuation there, and the archived page
+    has the real title.
     """
     from . import recovered_channels
 
@@ -988,10 +992,11 @@ def apply_suggestions(
             FROM recovered_channel_items AS i
             JOIN wayback_video_names AS w
               ON w.channel_id = ? AND w.video_id = i.video_id
-            WHERE i.case_id = ? AND (i.manual_title IS NULL OR i.manual_title = '')
+            WHERE i.case_id = ? AND (i.manual_title IS NULL OR i.manual_title = '' OR i.metadata_notes = ?)
+              AND w.title IS NOT i.manual_title
             ORDER BY i.video_id
             """,
-            (channel_id, case_id),
+            (channel_id, case_id, _FOLDER_NAME_NOTE),
         ).fetchall()
     if item_ids is not None:
         wanted = {str(item) for item in item_ids}

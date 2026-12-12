@@ -225,6 +225,10 @@ CREATE TABLE IF NOT EXISTS recovered_channel_items (
     manual_published TEXT,
     metadata_source_url TEXT,
     metadata_notes TEXT,
+    handback_status TEXT,
+    handback_at TIMESTAMP,
+    handback_files TEXT,
+    handback_error TEXT,
     created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
     updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
     UNIQUE(case_id, source_path)
@@ -470,6 +474,10 @@ _MIGRATIONS = [
     "ALTER TABLE channel_identities ADD COLUMN storage_name TEXT",
     "ALTER TABLE recovered_channel_jobs ADD COLUMN queue_rank INTEGER",
     "ALTER TABLE source_health ADD COLUMN deep_batch TEXT",
+    "ALTER TABLE recovered_channel_items ADD COLUMN handback_status TEXT",
+    "ALTER TABLE recovered_channel_items ADD COLUMN handback_at TIMESTAMP",
+    "ALTER TABLE recovered_channel_items ADD COLUMN handback_files TEXT",
+    "ALTER TABLE recovered_channel_items ADD COLUMN handback_error TEXT",
 ]
 
 

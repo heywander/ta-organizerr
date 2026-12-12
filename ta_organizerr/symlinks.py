@@ -13,6 +13,7 @@ from . import (
     channel_designation,
     channel_layout,
     db as db_module,
+    handback,
     scan_status,
     video_designation,
 )
@@ -638,6 +639,14 @@ def _process_videos_unlocked() -> str | None:
         msg = f"Aborting scan because channel identities could not be resolved: {exc}"
         log(f"❌ {msg}")
         return msg
+
+    # Videos an investigation handed back, which TubeArchivist now lists,
+    # become ordinary videos before the records are read, so this scan links
+    # them in the normal layout and retires their old links.
+    try:
+        handback.release_returned(video_map)
+    except Exception as exc:  # noqa: BLE001 — they stay recovered until the next scan
+        log(f"⚠️ Could not hand returned videos over to TubeArchivist's records: {exc}")
 
     with get_db() as conn:
         rows = conn.execute("SELECT channel_name FROM hidden_channels").fetchall()
