@@ -275,6 +275,11 @@
         return text(job?.status, "unknown").toLowerCase();
     }
 
+    /** A check of videos that already have links; it never leaves the list. */
+    function isLinkedCheck(job: Record<string, unknown> | null): boolean {
+        return inferJobKind(job) === "inspect" && text(job?.scope) === "linked";
+    }
+
     function inferJobKind(job: Record<string, unknown> | null): "inspect" | "organize" | "" {
         const value = text(
             job?.kind || job?.operation || job?.mode || job?.job_type,
@@ -329,7 +334,7 @@
         if (current && !terminalJobStatuses.has(jobStatus(current))) {
             activeJob = current;
             activeJobKind = kind;
-            step = kind === "organize" ? "plan" : "inspect";
+            step = isLinkedCheck(current) ? "complete" : kind === "organize" ? "plan" : "inspect";
             return;
         }
         if (everythingAlreadyLinked()) {
@@ -624,7 +629,21 @@
             activeJob = job;
             const status = jobStatus(job);
             const kind = activeJobKind || inferJobKind(job);
-            if (terminalJobStatuses.has(status)) {
+            if (terminalJobStatuses.has(status) && isLinkedCheck(job)) {
+                await loadCase(investigation.id, true);
+                const playable = numeric(investigation?.counts?.linked_playable);
+                const damaged = numeric(investigation?.counts?.linked_damaged);
+                if (status === "failed") {
+                    error = text(job.error || job.message, "The check stopped unexpectedly.");
+                } else if (status === "completed") {
+                    notice = `Check finished: ${playable} ${playable === 1 ? "video plays" : "videos play"} cleanly${damaged ? `, ${damaged} ${damaged === 1 ? "has" : "have"} damage or could not be read` : ""}.`;
+                } else {
+                    notice = "The check stopped before the end. Results so far were kept; start it again for the rest.";
+                }
+                await moveTo("complete");
+                activeJob = null;
+                activeJobKind = "";
+            } else if (terminalJobStatuses.has(status)) {
                 await loadCase(investigation.id, true);
                 if (status === "failed") {
                     error = text(job.error || job.message, `${kind || "Background"} job failed.`);
@@ -682,6 +701,34 @@
         } finally {
             pollInFlight = false;
         }
+    }
+
+    /** Decode-check the videos that already have links. Changes nothing. */
+    async function startLinkedCheck(rescan = false) {
+        if (!investigation || actionBusy) return;
+        actionBusy = true;
+        error = null;
+        notice = null;
+        try {
+            const data = await request(casePath("/inspect"), {
+                method: "POST",
+                body: JSON.stringify({ rescan, scope: "linked" }),
+            });
+            activeJob = asRecord(data?.job || data);
+            activeJobKind = "inspect";
+            notice = "Check queued. Each file is fully decoded on the server, one at a time. It keeps running if you leave; Recovery → Jobs shows its progress.";
+            schedulePoll(400);
+        } catch (value) {
+            error = `The check could not be started: ${messageFrom(value)}`;
+        } finally {
+            actionBusy = false;
+        }
+    }
+
+    function playLabel(item: RecoveredChannelItem): string {
+        if (item.inspection_status === "inspecting") return "Checking…";
+        if (!["completed", "inconclusive"].includes(item.inspection_status)) return "Not checked";
+        return isLikelyUsable(item) ? "Plays cleanly" : conditionLabel(item);
     }
 
     async function cancelInspection() {
@@ -1824,6 +1871,13 @@
     ).length;
     $: linkHealthAttention =
         repairNeededCount > 0 || unhealthyPublishedCount > 0;
+    $: linkedCheckRunning = Boolean(
+        activeJob && isLinkedCheck(activeJob) && !terminalJobStatuses.has(jobStatus(activeJob)),
+    );
+    $: linkedChecked = numeric(investigation?.counts?.linked_checked);
+    $: linkedPlayable = numeric(investigation?.counts?.linked_playable);
+    $: linkedDamaged = numeric(investigation?.counts?.linked_damaged);
+    $: linkedUnchecked = Math.max(0, publishedCount - linkedChecked);
     $: dirtyExpectedDurationItems = unresolvedItems.filter(
         expectedDurationChanged,
     );
@@ -2926,6 +2980,55 @@
                     </div>
                 {/if}
 
+                {#if publishedCount > 0}
+                    <section class="published-health play-check" aria-labelledby="play-check-heading">
+                        <header>
+                            <div>
+                                <h4 id="play-check-heading">Do these videos play?</h4>
+                                <p>A link only proves the file is there. This decodes every linked file from start to end to find damage. Nothing is changed.</p>
+                            </div>
+                        </header>
+                        <dl class="completion-counts">
+                            <div><dt>Play cleanly</dt><dd>{linkedPlayable}</dd></div>
+                            <div class:attention={linkedDamaged > 0}><dt>Damage or unreadable</dt><dd>{linkedDamaged}</dd></div>
+                            <div><dt>Not checked yet</dt><dd>{linkedUnchecked}</dd></div>
+                        </dl>
+                        {#if linkedCheckRunning && activeJob}
+                            <div class="active-work" aria-live="polite">
+                                <i class="bi bi-arrow-repeat spin" aria-hidden="true"></i>
+                                <div>
+                                    {#if jobStatus(activeJob) === "queued"}
+                                        <strong>Waiting in the inspection queue</strong>
+                                        <span>One channel is checked at a time. It starts on its own.</span>
+                                    {:else}
+                                        <strong>Checking {numeric(activeJob.current)} of {numeric(activeJob.total)}</strong>
+                                        <span>It keeps running if you close this window.</span>
+                                    {/if}
+                                </div>
+                            </div>
+                            <progress max={Math.max(1, numeric(activeJob.total))} value={numeric(activeJob.current)}></progress>
+                        {/if}
+                        <div class="play-check-actions">
+                            {#if linkedCheckRunning}
+                                <button type="button" on:click={cancelInspection} disabled={actionBusy}>
+                                    <i class="bi bi-stop-circle" aria-hidden="true"></i>
+                                    Stop the check
+                                </button>
+                            {:else if linkedUnchecked > 0}
+                                <button class="primary-action" type="button" on:click={() => startLinkedCheck(false)} disabled={actionBusy || Boolean(activeJob && !terminalJobStatuses.has(jobStatus(activeJob)))}>
+                                    <i class="bi bi-activity" aria-hidden="true"></i>
+                                    Check {linkedUnchecked} {linkedUnchecked === 1 ? "video" : "videos"}
+                                </button>
+                            {:else}
+                                <button type="button" on:click={() => startLinkedCheck(true)} disabled={actionBusy || Boolean(activeJob && !terminalJobStatuses.has(jobStatus(activeJob)))}>
+                                    <i class="bi bi-arrow-repeat" aria-hidden="true"></i>
+                                    Check all {publishedCount} again
+                                </button>
+                            {/if}
+                        </div>
+                    </section>
+                {/if}
+
                 <section class="published-health" aria-labelledby="published-health-heading">
                     <header>
                         <div>
@@ -2946,6 +3049,7 @@
                                         <code>{item.video_id}</code>
                                     </div>
                                     <span data-status={item.link_status}>{linkStatusLabel(item)}</span>
+                                    <span class="play-badge" class:play-badge--good={["completed", "inconclusive"].includes(item.inspection_status) && isLikelyUsable(item)} class:play-badge--bad={["completed", "inconclusive"].includes(item.inspection_status) && !isLikelyUsable(item)}>{playLabel(item)}</span>
                                 </div>
                                 <p>{linkStatusExplanation(item)}</p>
                                 {#if investigation?.id && item.link_status === "healthy"}
@@ -3131,6 +3235,19 @@
     .library-conflict small { color: var(--muted, var(--text-muted)); font-size: 11px; line-height: 1.45; }
     .library-conflict code { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; overflow-wrap: anywhere; }
     .library-conflict__hint { color: var(--warning, #c8b77d); font-size: 11px; }
+    .play-check { padding-bottom: 8px; }
+    .play-check .completion-counts,
+    .play-check .active-work,
+    .play-check progress,
+    .play-check-actions { margin: 0 8px 8px; }
+    .play-check .completion-counts { width: auto; grid-template-columns: repeat(3, minmax(0, 1fr)); }
+    .play-check progress { display: block; width: calc(100% - 16px); }
+    .published-link-heading { flex-wrap: wrap; }
+    .play-check .attention dd { color: var(--warning, #d5bd74); }
+    .play-check-actions { display: flex; flex-wrap: wrap; gap: 6px; }
+    .play-badge { padding: 2px 6px; border: 1px solid var(--rule-dim, var(--line-soft)); color: var(--muted, var(--text-muted)); font-size: 9px; font-weight: 700; text-transform: uppercase; white-space: nowrap; }
+    .play-badge--good { border-color: var(--success, #aec09f); color: var(--success, #aec09f); }
+    .play-badge--bad { border-color: var(--warning, #d5bd74); color: var(--warning, #d5bd74); }
     .inspection-nothing { margin: 0; padding: 8px 9px; border: 1px solid var(--rule-dim, var(--line-soft)); color: var(--text-secondary, var(--text-soft)); font-size: 12px; }
     .legacy-attach { width: min(680px, calc(100% - 20px)); margin: 0 auto 10px; padding: 12px; background: var(--surface, #434b3c); border: 1px solid var(--rule-dim, var(--line-soft)); }
     .legacy-attach > summary { cursor: pointer; font-size: 12px; font-weight: 700; }

@@ -798,11 +798,13 @@ def _quote_path(value: str) -> str:
 
 def _job_row(row: sqlite3.Row) -> dict[str, Any]:
     payload = _decode_json(row["payload_json"], {})
-    scope = (
-        payload.get("scope", "approved")
-        if row["kind"] == "organize" and isinstance(payload, dict)
-        else None
-    )
+    scope = None
+    if isinstance(payload, dict):
+        if row["kind"] == "organize":
+            scope = payload.get("scope", "approved")
+        elif row["kind"] == "inspect":
+            # ``linked`` checks videos that already have a link in the library.
+            scope = payload.get("scope", "unpublished")
     return {
         "job_id": row["job_id"],
         "case_id": row["case_id"],
@@ -925,7 +927,7 @@ def _recover_orphaned_jobs() -> None:
                     conn.execute(
                         """
                         UPDATE recovered_channel_items
-                        SET inspection_status = 'pending', decision = 'pending',
+                        SET inspection_status = 'pending', decision = CASE WHEN organized_path IS NULL THEN 'pending' ELSE decision END,
                             error = 'Inspection was interrupted; resume the case',
                             updated_at = CURRENT_TIMESTAMP
                         WHERE case_id = ? AND inspection_status = 'inspecting'
@@ -1979,7 +1981,10 @@ def get_case(case_id: str) -> dict[str, Any]:
                    SUM(CASE WHEN organized_path IS NULL AND decision = 'hold' THEN 1 ELSE 0 END) AS hold,
                    SUM(CASE WHEN organized_path IS NULL THEN 1 ELSE 0 END) AS remaining,
                    SUM(CASE WHEN organized_path IS NULL AND inspection_status IN ('completed', 'inconclusive') THEN 1 ELSE 0 END) AS remaining_finished,
-                   SUM(CASE WHEN organized_path IS NOT NULL THEN 1 ELSE 0 END) AS organized
+                   SUM(CASE WHEN organized_path IS NOT NULL THEN 1 ELSE 0 END) AS organized,
+                   SUM(CASE WHEN organized_path IS NOT NULL AND inspection_status IN ('completed', 'inconclusive') THEN 1 ELSE 0 END) AS linked_checked,
+                   SUM(CASE WHEN organized_path IS NOT NULL AND health_tier IN ('clear', 'minimal') THEN 1 ELSE 0 END) AS linked_playable,
+                   SUM(CASE WHEN organized_path IS NOT NULL AND health_tier IN ('serious', 'inconclusive') THEN 1 ELSE 0 END) AS linked_damaged
             FROM recovered_channel_items WHERE case_id = ?
             """,
             (case_id,),
@@ -3159,6 +3164,34 @@ def _launch(job_id: str, target, kind: str = "organize") -> None:
         ) from exc
 
 
+# Throughout the inspection code a video's decision is reset with
+# ``CASE WHEN organized_path IS NULL THEN 'pending' ELSE decision END``: an
+# inspection must never change the decision on a video that is already
+# published, because its link exists whatever the decode finds.
+
+
+def _settle_case_after_job(conn: sqlite3.Connection, case_id: str, job_id: str) -> None:
+    """Put the case where it stands once a job has ended.
+
+    Inspecting unpublished videos leads to review. Checking videos that
+    already have links decides nothing, so the case returns to the status it
+    had before the check started.
+    """
+    row = conn.execute(
+        "SELECT payload_json FROM recovered_channel_jobs WHERE job_id = ?", (job_id,)
+    ).fetchone()
+    payload = _decode_json(row["payload_json"], {}) if row is not None else {}
+    status = "review"
+    if isinstance(payload, dict) and payload.get("scope") == "linked":
+        resume = payload.get("resume_status")
+        status = resume if isinstance(resume, str) and resume else "review"
+    conn.execute(
+        "UPDATE recovered_channel_cases SET status = ?, "
+        "updated_at = CURRENT_TIMESTAMP WHERE case_id = ?",
+        (status, case_id),
+    )
+
+
 def _persist_worker_failure(job_id: str, error: Exception) -> None:
     message = (str(error) or error.__class__.__name__)[:2000]
     try:
@@ -3181,18 +3214,14 @@ def _persist_worker_failure(job_id: str, error: Exception) -> None:
                 conn.execute(
                     """
                     UPDATE recovered_channel_items
-                    SET inspection_status = 'pending', decision = 'pending',
+                    SET inspection_status = 'pending', decision = CASE WHEN organized_path IS NULL THEN 'pending' ELSE decision END,
                         error = 'Inspection worker stopped unexpectedly; resume the case',
                         updated_at = CURRENT_TIMESTAMP
                     WHERE case_id = ? AND inspection_status = 'inspecting'
                     """,
                     (row["case_id"],),
                 )
-            conn.execute(
-                "UPDATE recovered_channel_cases SET status = 'review', "
-                "updated_at = CURRENT_TIMESTAMP WHERE case_id = ?",
-                (row["case_id"],),
-            )
+            _settle_case_after_job(conn, row["case_id"], job_id)
             _event(
                 conn,
                 row["case_id"],
@@ -3213,25 +3242,37 @@ def start_inspection(
     rescan: bool = False,
     actor: str | None = None,
     background: bool = True,
+    scope: str = "unpublished",
 ) -> dict[str, Any]:
+    """Queue a full decode of a case's videos.
+
+    ``unpublished`` is the workflow's Step 2: videos without a link, whose
+    result decides what gets published. ``linked`` checks videos that already
+    have a link, such as those brought in from an existing folder. That check
+    is information only: no decision, link or case status changes.
+    """
+    if scope not in {"unpublished", "linked"}:
+        raise RecoveredChannelError("scope must be unpublished or linked")
+    linked = scope == "linked"
+    published = "IS NOT NULL" if linked else "IS NULL"
     _recover_orphaned_jobs()
     _sync_case_inventory(case_id)
     with get_db() as conn:
         conn.execute("BEGIN IMMEDIATE")
-        _require_case(conn, case_id)
+        case = _require_case(conn, case_id)
         if _active_job(conn, case_id) or _active_reference_repair(conn, case_id):
             raise RecoveredChannelError("This case already has an active job", 409)
         if rescan:
             rows = conn.execute(
                 "SELECT item_id FROM recovered_channel_items "
-                "WHERE case_id = ? AND organized_path IS NULL ORDER BY video_id, source_path",
+                f"WHERE case_id = ? AND organized_path {published} ORDER BY video_id, source_path",
                 (case_id,),
             ).fetchall()
         else:
             rows = conn.execute(
-                """
+                f"""
                 SELECT item_id FROM recovered_channel_items
-                WHERE case_id = ? AND organized_path IS NULL
+                WHERE case_id = ? AND organized_path {published}
                   AND inspection_status != 'completed'
                 ORDER BY video_id, source_path
                 """,
@@ -3239,8 +3280,15 @@ def start_inspection(
             ).fetchall()
         item_ids = [row["item_id"] for row in rows]
         if not item_ids:
-            raise RecoveredChannelError("No items currently require inspection", 409)
+            raise RecoveredChannelError(
+                "Every linked video has already been checked" if linked
+                else "No items currently require inspection",
+                409,
+            )
         job_id = secrets.token_hex(12)
+        payload: dict[str, Any] = {"item_ids": item_ids}
+        if linked:
+            payload.update({"scope": "linked", "resume_status": case["status"]})
         try:
             conn.execute(
                 """
@@ -3250,7 +3298,7 @@ def start_inspection(
                         (SELECT COALESCE(MAX(queue_rank), 0) + 1
                          FROM recovered_channel_jobs))
                 """,
-                (job_id, case_id, len(item_ids), _json({"item_ids": item_ids})),
+                (job_id, case_id, len(item_ids), _json(payload)),
             )
         except sqlite3.IntegrityError as exc:
             raise RecoveredChannelError(
@@ -3260,23 +3308,27 @@ def start_inspection(
         conn.execute(
             f"""
             UPDATE recovered_channel_items
-            SET inspection_status = 'pending', decision = 'pending', error = NULL,
+            SET inspection_status = 'pending', decision = CASE WHEN organized_path IS NULL THEN 'pending' ELSE decision END, error = NULL,
                 updated_at = CURRENT_TIMESTAMP
             WHERE case_id = ? AND item_id IN ({placeholders})
             """,
             (case_id, *item_ids),
         )
-        conn.execute(
-            "UPDATE recovered_channel_cases SET status = 'inspecting', "
-            "updated_at = CURRENT_TIMESTAMP WHERE case_id = ?",
-            (case_id,),
-        )
+        if not linked:
+            conn.execute(
+                "UPDATE recovered_channel_cases SET status = 'inspecting', "
+                "updated_at = CURRENT_TIMESTAMP WHERE case_id = ?",
+                (case_id,),
+            )
         _event(
             conn,
             case_id,
             "inspection_started",
             actor=actor,
-            details={"job_id": job_id, "items": len(item_ids), "rescan": bool(rescan)},
+            details={
+                "job_id": job_id, "items": len(item_ids),
+                "rescan": bool(rescan), "scope": scope,
+            },
         )
         conn.commit()
         job = _job_row(
@@ -3322,18 +3374,14 @@ def _terminalize_prestart_cancel(
         conn.execute(
             """
             UPDATE recovered_channel_items
-            SET inspection_status = 'pending', decision = 'pending',
+            SET inspection_status = 'pending', decision = CASE WHEN organized_path IS NULL THEN 'pending' ELSE decision END,
                 error = 'Inspection cancelled before it started',
                 updated_at = CURRENT_TIMESTAMP
             WHERE case_id = ? AND inspection_status = 'inspecting'
             """,
             (row["case_id"],),
         )
-    conn.execute(
-        "UPDATE recovered_channel_cases SET status = 'review', "
-        "updated_at = CURRENT_TIMESTAMP WHERE case_id = ?",
-        (row["case_id"],),
-    )
+    _settle_case_after_job(conn, row["case_id"], row["job_id"])
     _event(
         conn,
         row["case_id"],
@@ -3362,6 +3410,7 @@ def run_inspection_job(job_id: str) -> None:
         if not isinstance(item_ids, list):
             item_ids = []
         case_id = row["case_id"]
+        linked_scope = isinstance(payload, dict) and payload.get("scope") == "linked"
         cursor = conn.execute(
             "UPDATE recovered_channel_jobs SET status = 'running', started_at = ?, "
             "completed_at = NULL, error = NULL WHERE job_id = ? "
@@ -3383,7 +3432,9 @@ def run_inspection_job(job_id: str) -> None:
         with get_db() as conn:
             case = _require_case(conn, case_id)
             item = _require_item(conn, case_id, item_id)
-            if item["organized_path"]:
+            # A job checks either videos without a link or videos with one.
+            # An item that changed sides since the job was queued is skipped.
+            if bool(item["organized_path"]) != linked_scope:
                 conn.execute(
                     "UPDATE recovered_channel_jobs SET current = ? WHERE job_id = ?",
                     (position, job_id),
@@ -3396,7 +3447,7 @@ def run_inspection_job(job_id: str) -> None:
                     """
                     UPDATE recovered_channel_items
                     SET inspection_status = 'inconclusive', health_tier = 'inconclusive',
-                        decision = 'pending', error = ?, updated_at = CURRENT_TIMESTAMP
+                        decision = CASE WHEN organized_path IS NULL THEN 'pending' ELSE decision END, error = ?, updated_at = CURRENT_TIMESTAMP
                     WHERE item_id = ?
                     """,
                     (fingerprint_error, item_id),
@@ -3412,7 +3463,7 @@ def run_inspection_job(job_id: str) -> None:
             conn.execute(
                 """
                 UPDATE recovered_channel_items
-                SET inspection_status = 'inspecting', decision = 'pending', error = NULL,
+                SET inspection_status = 'inspecting', decision = CASE WHEN organized_path IS NULL THEN 'pending' ELSE decision END, error = NULL,
                     updated_at = CURRENT_TIMESTAMP WHERE item_id = ?
                 """,
                 (item_id,),
@@ -3438,7 +3489,7 @@ def run_inspection_job(job_id: str) -> None:
                     """
                     UPDATE recovered_channel_items
                     SET inspection_status = 'inconclusive', health_tier = 'inconclusive',
-                        decision = 'pending', error = ?, updated_at = CURRENT_TIMESTAMP
+                        decision = CASE WHEN organized_path IS NULL THEN 'pending' ELSE decision END, error = ?, updated_at = CURRENT_TIMESTAMP
                     WHERE item_id = ?
                     """,
                     (message or "Could not start media diagnosis", item_id),
@@ -3484,7 +3535,7 @@ def run_inspection_job(job_id: str) -> None:
                     """
                     UPDATE recovered_channel_items
                     SET inspection_status = ?, health_tier = ?, diagnosis_json = ?,
-                        sha256 = ?, decision = 'pending', error = ?,
+                        sha256 = ?, decision = CASE WHEN organized_path IS NULL THEN 'pending' ELSE decision END, error = ?,
                         updated_at = CURRENT_TIMESTAMP
                     WHERE item_id = ?
                     """,
@@ -3520,7 +3571,7 @@ def run_inspection_job(job_id: str) -> None:
                 conn.execute(
                     """
                     UPDATE recovered_channel_items
-                    SET inspection_status = ?, health_tier = ?, decision = 'pending',
+                    SET inspection_status = ?, health_tier = ?, decision = CASE WHEN organized_path IS NULL THEN 'pending' ELSE decision END,
                         error = ?, updated_at = CURRENT_TIMESTAMP WHERE item_id = ?
                     """,
                     (status_value, health, error, item_id),
@@ -3558,11 +3609,7 @@ def run_inspection_job(job_id: str) -> None:
         if cursor.rowcount != 1:
             conn.rollback()
             return
-        conn.execute(
-            "UPDATE recovered_channel_cases SET status = 'review', "
-            "updated_at = CURRENT_TIMESTAMP WHERE case_id = ?",
-            (case_id,),
-        )
+        _settle_case_after_job(conn, case_id, job_id)
         _event(
             conn,
             case_id,
@@ -3797,11 +3844,7 @@ def cancel_job(
             return _job_row(fresh)
         terminal_cancel = updated["status"] == "cancelled"
         if terminal_cancel:
-            conn.execute(
-                "UPDATE recovered_channel_cases SET status = 'review', "
-                "updated_at = CURRENT_TIMESTAMP WHERE case_id = ?",
-                (case_id,),
-            )
+            _settle_case_after_job(conn, case_id, job_id)
         _event(
             conn,
             case_id,

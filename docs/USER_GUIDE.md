@@ -300,9 +300,21 @@ channel name.
 4. Press **Consolidate into "Folder"**, then **Yes, consolidate**.
 
 Nothing on disk changes: no file or link is renamed, moved, deleted or
-created. TubeSorter records that the links belong to the investigation,
-and you continue with inspection and review as usual. Videos that had no
-link are published from Step 4 like any other.
+created. TubeSorter records that the links belong to the investigation.
+
+What happens next depends on whether the folder covered every video:
+
+- **Some videos had no link.** You continue with Step 2. Inspection, review
+  and publishing apply to those videos only.
+- **Every video already had a link.** There is nothing to inspect or
+  publish, so the investigation opens on the list of its videos.
+
+**Do these videos play?** A link only proves that the file is there. On the
+list of videos, **Check N videos** decodes every linked file from start to
+end, one at a time, on the server. You can leave the page; **Recovery →
+Jobs** shows progress. Each video is then marked **Plays cleanly** or with
+what was found, and **Check all again** repeats it. The check changes
+nothing: no link, name or decision.
 
 Either way the downloads are not touched, and File health keeps checking
 the videos TubeArchivist still manages. If the old folder is left behind

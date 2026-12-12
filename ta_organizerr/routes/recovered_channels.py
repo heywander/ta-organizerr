@@ -213,11 +213,15 @@ def api_recovered_channel_inspect(case_id: str):
     rescan = data.get("rescan", False)
     if type(rescan) is not bool:
         raise recovered_channels.RecoveredChannelError("rescan must be a boolean")
+    scope = data.get("scope", "unpublished")
+    if scope not in ("unpublished", "linked"):
+        raise recovered_channels.RecoveredChannelError("scope must be unpublished or linked")
     job = recovered_channels.start_inspection(
         case_id,
         rescan=rescan,
         actor=_actor(),
         background=True,
+        scope=scope,
     )
     return jsonify({"job": job}), 202
 

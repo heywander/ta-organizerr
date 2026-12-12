@@ -7,6 +7,7 @@ away. Those rows locked the channel out of Recovery.
 """
 from __future__ import annotations
 
+import hashlib
 import os
 from pathlib import Path
 from unittest.mock import patch
@@ -24,7 +25,9 @@ KNOWN_ID = "9HQ90iSGpJM"
 FOLDER = "Colttaine"
 
 
-class LostChannelWithNamedFolder(RecoveredChannelTestCase):
+class LostChannelCase(RecoveredChannelTestCase):
+    """The fixture only; the tests are in the classes below."""
+
     def setUp(self) -> None:
         super().setUp()
         extra = (
@@ -79,6 +82,9 @@ class LostChannelWithNamedFolder(RecoveredChannelTestCase):
         with db.get_db() as conn:
             return {row["video_id"]: row["status"] for row in conn.execute("SELECT * FROM videos")}
 
+
+
+class LostChannelWithNamedFolder(LostChannelCase):
     def test_old_broken_link_notes_do_not_lock_the_channel_out(self) -> None:
         case = recovered_channels.create_case(
             SOURCE_CHANNEL_ID, "Colttaine", actor="tester", move_library_folder=True
@@ -191,6 +197,118 @@ class LostChannelWithNamedFolder(RecoveredChannelTestCase):
         summary = " ".join(report["summary"])
         self.assertIn("2 files are free for a new investigation", summary)
         self.assertIn('2 files here carry an old "broken link" note', summary)
+
+
+class CheckingLinkedVideos(LostChannelCase):
+    """Videos that came in with a link can still be decode-checked."""
+
+    def setUp(self) -> None:
+        super().setUp()
+        plan = recovered_channels.build_attach_plan(SOURCE_CHANNEL_ID, actor="tester")
+        result = recovered_channels.apply_attach_plan(
+            plan["plan_token"], plan["confirmation"], actor="tester"
+        )
+        self.case = self.case_id(result["case"])
+        self.damaged_ids: set[str] = set()
+        self.children: dict[str, dict] = {}
+        for name, fake in (("start_job", self.fake_start), ("get_job", self.fake_get)):
+            patcher = patch.object(recovered_channels.salvage, name, side_effect=fake)
+            patcher.start()
+            self.addCleanup(patcher.stop)
+
+    def fake_start(self, source_path, mode, **_kwargs):
+        source = Path(source_path)
+        clean = source.stem not in self.damaged_ids
+        stream = {
+            "type": "video", "index": 0, "clean": clean,
+            "messages": [] if clean else ["corrupt frame"],
+            "decoded_duration_seconds": 60.0, "declared_duration_seconds": 60.0,
+        }
+        child_id = f"child-{len(self.children)}"
+        self.children[child_id] = {
+            "id": child_id,
+            "status": "completed",
+            "result": {"source": {
+                "path": str(source),
+                "sha256": hashlib.sha256(source.read_bytes()).hexdigest(),
+                "decode": {"streams": [stream]},
+            }},
+        }
+        return {"id": child_id}, None, 202
+
+    def fake_get(self, child_id):
+        return self.children.get(child_id)
+
+    def check(self, **kwargs) -> dict:
+        return recovered_channels.start_inspection(
+            self.case, actor="tester", background=False, scope="linked", **kwargs
+        )
+
+    def test_the_ordinary_inspection_has_nothing_to_do(self) -> None:
+        with self.assertRaises(recovered_channels.RecoveredChannelError) as raised:
+            recovered_channels.start_inspection(self.case, actor="tester", background=False)
+        self.assertEqual(raised.exception.status, 409)
+
+    def test_checks_every_linked_video_and_changes_nothing_else(self) -> None:
+        self.damaged_ids = {SECOND_VIDEO_ID}
+        before = self.tree()
+        status_before = recovered_channels.get_case(self.case)["case"]["status"]
+
+        job = self.check()
+
+        self.assertEqual(job["status"], "completed")
+        self.assertEqual(job["scope"], "linked")
+        self.assertEqual(job["total"], 2)
+        items = {item["video_id"]: item for item in self.items(self.case)}
+        self.assertEqual(items[VIDEO_ID]["health_tier"], "clear")
+        self.assertEqual(items[SECOND_VIDEO_ID]["health_tier"], "serious")
+        for item in items.values():
+            self.assertEqual(item["inspection_status"], "completed")
+            self.assertEqual(item["decision"], "pending")
+            self.assertEqual(item["link_status"], "healthy")
+            self.assertTrue(item["organized_path"])
+        state = recovered_channels.get_case(self.case)
+        self.assertEqual(state["case"]["status"], status_before)
+        self.assertEqual(state["counts"]["linked_checked"], 2)
+        self.assertEqual(state["counts"]["linked_playable"], 1)
+        self.assertEqual(state["counts"]["linked_damaged"], 1)
+        self.assertEqual(state["counts"]["remaining"], 0)
+        self.assertEqual(self.tree(), before)
+        self.assertEqual(
+            self.statuses(),
+            {VIDEO_ID: "recovered", SECOND_VIDEO_ID: "recovered", KNOWN_ID: "linked"},
+        )
+
+    def test_a_second_check_needs_asking_for(self) -> None:
+        self.check()
+        with self.assertRaises(recovered_channels.RecoveredChannelError) as raised:
+            self.check()
+        self.assertIn("already been checked", str(raised.exception))
+
+        again = self.check(rescan=True)
+        self.assertEqual(again["total"], 2)
+
+    def test_a_published_videos_approval_survives_the_check(self) -> None:
+        with db.get_db() as conn:
+            conn.execute(
+                "UPDATE recovered_channel_items SET decision = 'approved' WHERE case_id = ? AND video_id = ?",
+                (self.case, VIDEO_ID),
+            )
+            conn.execute(
+                "UPDATE recovered_channel_cases SET status = 'organized' WHERE case_id = ?",
+                (self.case,),
+            )
+            conn.commit()
+
+        self.check()
+
+        items = {item["video_id"]: item for item in self.items(self.case)}
+        self.assertEqual(items[VIDEO_ID]["decision"], "approved")
+        self.assertEqual(recovered_channels.get_case(self.case)["case"]["status"], "organized")
+
+    def test_rejects_an_unknown_scope(self) -> None:
+        with self.assertRaises(recovered_channels.RecoveredChannelError):
+            recovered_channels.start_inspection(self.case, scope="everything")
 
 
 class NamesFromLibraryEntries(RecoveredChannelTestCase):
