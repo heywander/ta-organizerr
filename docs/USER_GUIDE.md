@@ -342,6 +342,16 @@ enter it is its import folder. On the list of videos:
    investigation. It is linked like any other video, under
    `Channel/2020-10-14 - Title/`, and its old link is removed.
 
+Between TubeArchivist's import and that scan, the videos are listed as
+**Taken by TubeArchivist** and cannot be renamed or checked: TubeArchivist
+wrote their files again, and the scan has not handed them over yet. The
+panel then offers **Run a scan now**.
+
+When every video has gone back, the investigation is empty and says so.
+Its videos are on the **Library** page from then on. **Close this
+investigation** removes it from Recovery and stops marking the channel as
+recovered; no file or link changes.
+
 The first time, use **Try one video first**: it sends only the smallest
 ready video, so you can see one go through TubeArchivist's import before
 sending the rest.

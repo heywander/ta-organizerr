@@ -354,6 +354,67 @@ class WhileTubeArchivistHasThemTests(HandbackCase):
         self.assertEqual((counts["total"], counts["returned"]), (0, 2))
 
 
+class ClosingTests(HandbackCase):
+    def give_back(self, *video_ids: str) -> None:
+        self.send()
+        handback.release_returned({
+            video_id: {"title": video_id, "channel_name": FOLDER, "channel_id": SOURCE_CHANNEL_ID,
+                       "published": "2020-01-01", "is_live": False}
+            for video_id in video_ids
+        })
+
+    def identity(self) -> str:
+        with db.get_db() as conn:
+            return conn.execute(
+                "SELECT provenance FROM channel_identities WHERE channel_id = ?",
+                (SOURCE_CHANNEL_ID,),
+            ).fetchone()["provenance"]
+
+    def test_an_emptied_investigation_closes_and_the_channel_is_ordinary_again(self) -> None:
+        self.give_back(VIDEO_ID, SECOND_VIDEO_ID)
+        self.assertEqual(self.identity(), "recovered")
+        library = self.tree()
+
+        result = handback.close_emptied_case(self.case, actor="tester")
+
+        self.assertEqual(result["videos_returned"], 2)
+        self.assertEqual(self.identity(), "normal")
+        self.assertEqual(recovered_channels.list_cases(), [])
+        with self.assertRaises(recovered_channels.RecoveredChannelError):
+            recovered_channels.get_case(self.case)
+        self.assertEqual(self.tree(), library)
+        with db.get_db() as conn:
+            folder = conn.execute(
+                "SELECT storage_component FROM channel_identities WHERE channel_id = ?",
+                (SOURCE_CHANNEL_ID,),
+            ).fetchone()["storage_component"]
+            closed = conn.execute(
+                "SELECT COUNT(*) FROM recovered_channel_events WHERE case_id = ? AND event = 'case_closed'",
+                (self.case,),
+            ).fetchone()[0]
+        self.assertEqual((folder, closed), (FOLDER, 1))
+
+    def test_an_investigation_that_still_holds_a_video_stays(self) -> None:
+        self.give_back(VIDEO_ID)
+
+        with self.assertRaises(recovered_channels.RecoveredChannelError) as raised:
+            handback.close_emptied_case(self.case)
+
+        self.assertIn("still holds 1 video", str(raised.exception))
+        self.assertEqual(self.identity(), "recovered")
+
+    def test_an_ordinary_investigation_cannot_be_closed_this_way(self) -> None:
+        with db.get_db() as conn:
+            conn.execute("DELETE FROM videos WHERE status = 'recovered'")
+            conn.execute("DELETE FROM recovered_channel_items WHERE case_id = ?", (self.case,))
+            conn.commit()
+
+        with self.assertRaises(recovered_channels.RecoveredChannelError) as raised:
+            handback.close_emptied_case(self.case)
+
+        self.assertIn("went back to TubeArchivist", str(raised.exception))
+
+
 class WithdrawTests(HandbackCase):
     def test_takes_back_only_what_is_still_there(self) -> None:
         self.send()

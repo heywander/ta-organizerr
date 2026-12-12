@@ -151,6 +151,8 @@
     let reportOpen = false;
     // Copies are being made for TubeArchivist; its panel follows that job.
     let sendBackRunning = false;
+    // The "are you sure" step before an emptied investigation is closed.
+    let confirmingClose = false;
 
     function asRecord(value: unknown): Record<string, unknown> {
         return value && typeof value === "object" && !Array.isArray(value)
@@ -714,6 +716,23 @@
             schedulePoll(3000);
         } finally {
             pollInFlight = false;
+        }
+    }
+
+    /** Every video went back to TubeArchivist; close what is left of the case. */
+    async function closeEmptiedInvestigation() {
+        if (!investigation || actionBusy) return;
+        actionBusy = true;
+        error = null;
+        try {
+            await request(casePath("/close"), { method: "POST" });
+            changed = true;
+            dispatch("exit", { changed: true });
+        } catch (value) {
+            error = `The investigation could not be closed: ${messageFrom(value)}`;
+            confirmingClose = false;
+        } finally {
+            actionBusy = false;
         }
     }
 
@@ -1902,6 +1921,8 @@
     ).length;
     $: linkHealthAttention =
         repairNeededCount > 0 || unhealthyPublishedCount > 0;
+    // All of the investigation's videos are ordinary library videos again.
+    $: allReturned = totalCount === 0 && numeric(investigation?.counts?.returned) > 0;
     $: linkedCheckRunning = Boolean(
         activeJob && isLinkedCheck(activeJob) && !terminalJobStatuses.has(jobStatus(activeJob)),
     );
@@ -2977,14 +2998,44 @@
                 <div class="completion-mark" class:attention={linkHealthAttention}>
                     <i class={`bi ${linkHealthAttention ? "bi-exclamation-triangle" : "bi-check2-circle"}`} aria-hidden="true"></i>
                 </div>
-                <dl class="completion-counts">
-                    <div><dt>Published</dt><dd>{publishedCount}</dd></div>
-                    <div><dt>Healthy loaded</dt><dd>{healthyPublishedCount}</dd></div>
-                    <div><dt>Other states loaded</dt><dd>{unhealthyPublishedCount}</dd></div>
-                    <div><dt>Repair available</dt><dd>{repairNeededCount}</dd></div>
-                </dl>
+                {#if allReturned}
+                    <div class="returned-summary" role="status">
+                        <strong>
+                            All {numeric(investigation?.counts?.returned)} videos are back in TubeArchivist.
+                        </strong>
+                        <p>
+                            They are ordinary library videos again, linked under
+                            <code>{investigation?.target_folder_name}</code> by TubeArchivist's titles. You find them on the
+                            <a href="/">Library</a> page, not here: this investigation has nothing left in it.
+                        </p>
+                        {#if confirmingClose}
+                            <div class="attach-confirm" role="alertdialog" aria-labelledby="close-confirm-title">
+                                <strong id="close-confirm-title">Close this investigation?</strong>
+                                <span>It is removed from Recovery, and the channel stops being marked as recovered. No file, link or video changes.</span>
+                                <div class="legacy-attach-controls">
+                                    <button class="primary-action" type="button" on:click={closeEmptiedInvestigation} disabled={actionBusy}>
+                                        {actionBusy ? "Closing…" : "Yes, close it"}
+                                    </button>
+                                    <button type="button" on:click={() => (confirmingClose = false)} disabled={actionBusy}>Not now</button>
+                                </div>
+                            </div>
+                        {:else}
+                            <button class="primary-action" type="button" on:click={() => (confirmingClose = true)} disabled={actionBusy}>
+                                <i class="bi bi-check2-circle" aria-hidden="true"></i>
+                                Close this investigation
+                            </button>
+                        {/if}
+                    </div>
+                {:else}
+                    <dl class="completion-counts">
+                        <div><dt>Published</dt><dd>{publishedCount}</dd></div>
+                        <div><dt>Healthy loaded</dt><dd>{healthyPublishedCount}</dd></div>
+                        <div><dt>Other states loaded</dt><dd>{unhealthyPublishedCount}</dd></div>
+                        <div><dt>Repair available</dt><dd>{repairNeededCount}</dd></div>
+                    </dl>
+                {/if}
                 <div class="completion-target"><span>Target channel</span><code>{investigation?.target_folder_path || investigation?.target_folder_name}</code></div>
-                <div class="completion-batch-note" class:complete={remainingCount === 0 && !organizationOutcomeWarning} role="status">
+                <div class="completion-batch-note" class:complete={remainingCount === 0 && !organizationOutcomeWarning} hidden={allReturned} role="status">
                     <i class={`bi ${organizationOutcomeWarning ? "bi-exclamation-triangle" : remainingCount === 0 ? "bi-check2-circle" : "bi-collection-play"}`} aria-hidden="true"></i>
                     <span>
                         {#if organizationOutcomeWarning}
@@ -3006,7 +3057,7 @@
                     </p>
                 {/if}
 
-                {#if investigation?.id}
+                {#if investigation?.id && !allReturned}
                     <div class="channel-rename-slot">
                         <RecoveredChannelRename
                             caseId={investigation.id}
@@ -3080,7 +3131,7 @@
                     />
                 {/if}
 
-                <section class="published-health" aria-labelledby="published-health-heading">
+                <section class="published-health" hidden={allReturned} aria-labelledby="published-health-heading">
                     <header>
                         <div>
                             <h4 id="published-health-heading">Published links</h4>
@@ -3304,6 +3355,13 @@
     .play-badge { padding: 2px 6px; border: 1px solid var(--rule-dim, var(--line-soft)); color: var(--muted, var(--text-muted)); font-size: 9px; font-weight: 700; text-transform: uppercase; white-space: nowrap; }
     .play-badge--good { border-color: var(--success, #aec09f); color: var(--success, #aec09f); }
     .play-badge--bad { border-color: var(--warning, #d5bd74); color: var(--warning, #d5bd74); }
+    .returned-summary { display: grid; gap: 8px; width: min(760px, calc(100% - 20px)); margin: 0 auto; padding: 12px; border: 1px solid var(--success, #aec09f); font-size: 12px; }
+    .returned-summary strong { font-size: 14px; }
+    .returned-summary p { margin: 0; color: var(--text-secondary, var(--text-soft)); line-height: 1.45; }
+    .returned-summary a { color: var(--accent-strong, var(--accent)); }
+    .returned-summary > button { justify-self: start; }
+    .published-health[hidden],
+    .completion-batch-note[hidden] { display: none; }
     .inspection-nothing { margin: 0; padding: 8px 9px; border: 1px solid var(--rule-dim, var(--line-soft)); color: var(--text-secondary, var(--text-soft)); font-size: 12px; }
     .legacy-attach { width: min(680px, calc(100% - 20px)); margin: 0 auto 10px; padding: 12px; background: var(--surface, #434b3c); border: 1px solid var(--rule-dim, var(--line-soft)); }
     .legacy-attach > summary { cursor: pointer; font-size: 12px; font-weight: 700; }

@@ -249,6 +249,13 @@ def api_recovered_channel_send_back_import(case_id: str):
     return jsonify(handback.start_import(case_id, actor=_actor()))
 
 
+@bp.post("/<case_id>/close")
+@requires_auth
+def api_recovered_channel_close(case_id: str):
+    """Close an investigation whose every video is back in TubeArchivist."""
+    return jsonify(handback.close_emptied_case(case_id, actor=_actor()))
+
+
 @bp.post("/<case_id>/send-back/withdraw")
 @requires_auth
 def api_recovered_channel_send_back_withdraw(case_id: str):

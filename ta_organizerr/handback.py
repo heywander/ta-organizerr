@@ -515,6 +515,56 @@ def start_import(case_id: str, actor: str | None = None) -> dict[str, Any]:
     return {"started": True, "already_running": False, "task_id": task_id}
 
 
+def close_emptied_case(case_id: str, actor: str | None = None) -> dict[str, Any]:
+    """Close an investigation whose every video went back to TubeArchivist.
+
+    Nothing of it is left to manage, so the case is removed and the channel
+    stops being marked as recovered: it is an ordinary TubeArchivist channel
+    again and keeps the folder it has. The case's history stays in the event
+    log. An investigation that still holds a video is never closed this way.
+    """
+    with get_db() as conn:
+        conn.execute("BEGIN IMMEDIATE")
+        case = cases._require_case(conn, case_id)
+        held = conn.execute(
+            "SELECT COUNT(*) FROM recovered_channel_items WHERE case_id = ?", (case_id,)
+        ).fetchone()[0]
+        if held:
+            raise cases.RecoveredChannelError(
+                f"This investigation still holds {held} video(s) and cannot be closed", 409
+            )
+        returned = conn.execute(
+            "SELECT COUNT(*) FROM recovered_channel_events WHERE case_id = ? AND event = 'video_returned'",
+            (case_id,),
+        ).fetchone()[0]
+        if not returned:
+            raise cases.RecoveredChannelError(
+                "Only an investigation whose videos went back to TubeArchivist can be closed", 409
+            )
+        if cases._active_job(conn, case_id) or cases._active_reference_repair(conn, case_id):
+            raise cases.RecoveredChannelError("Wait for the active job first", 409)
+        channel_id = case["source_channel_id"]
+        cases._event(
+            conn, case_id, "case_closed", actor=actor,
+            details={
+                "source_channel_id": channel_id,
+                "target_component": case["target_component"],
+                "videos_returned": int(returned),
+            },
+        )
+        conn.execute("DELETE FROM recovered_channel_jobs WHERE case_id = ?", (case_id,))
+        conn.execute("DELETE FROM recovered_channel_attach_plans WHERE channel_id = ?", (channel_id,))
+        conn.execute("DELETE FROM recovered_channel_cases WHERE case_id = ?", (case_id,))
+        conn.execute(
+            "UPDATE channel_identities SET provenance = 'normal', revision = revision + 1, "
+            "updated_at = CURRENT_TIMESTAMP WHERE channel_id = ? AND provenance = 'recovered'",
+            (channel_id,),
+        )
+        conn.commit()
+    log(f"📦 [SEND BACK] Closed the emptied investigation of {channel_id}; it is an ordinary channel again.")
+    return {"closed": True, "source_channel_id": channel_id, "videos_returned": int(returned)}
+
+
 def withdraw(case_id: str, actor: str | None = None) -> dict[str, Any]:
     """Take prepared copies back out of the import folder.
 

@@ -47,7 +47,9 @@
     $: taken = Number(status?.prepared_taken) || 0;
     $: held = (Array.isArray(status?.held) ? status?.held : []) as Record<string, any>[];
     $: version = String(status?.tubearchivist_version || "");
-    $: untestedVersion = Boolean(version) && !/^v?0\.5\./.test(version);
+    // Read against the 0.5.x source and used for real on 0.6.0.
+    $: untestedVersion =
+        Boolean(version) && !/^v?0\.[56]\./.test(version) && (ready > 0 || prepared > 0);
     $: importRunning = status?.tubearchivist_import_running === true;
 
     onDestroy(() => {
@@ -256,8 +258,8 @@
 
         {#if untestedVersion}
             <p class="send-back__failure">
-                Your TubeArchivist is {version}. This was written against 0.5.x and is not tried on
-                other versions. Use "Try one video first" and see that it imports.
+                Your TubeArchivist is {version}. This is known to work on 0.5.x and 0.6.x and is
+                not tried on other versions. Use "Try one video first" and see that it imports.
             </p>
         {/if}
 
