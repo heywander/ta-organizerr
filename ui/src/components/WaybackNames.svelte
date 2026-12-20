@@ -45,6 +45,18 @@
         applied: { applied: number };
     }>();
 
+    // What YouTube has been asked about this investigation's unnamed videos.
+    type YouTubeState = {
+        to_ask: number;
+        answers: Record<string, number>;
+        job: Record<string, any> | null;
+        last_run: { status: string; error: string | null } | null;
+    };
+    const JOB_ACTIVE = new Set(["queued", "running", "cancelling"]);
+    let youtube: YouTubeState | null = null;
+    let youtubeTimer: ReturnType<typeof setTimeout> | null = null;
+    let youtubeFor = "";
+
     let lookup: Lookup | null = null;
     let busy = false;
     let applying = false;
@@ -79,6 +91,66 @@
             );
         } catch {
             // Keep what is shown; the next action reports a real problem.
+        }
+    }
+
+    async function caseRequest(path: string, init?: RequestInit): Promise<any> {
+        const response = await fetch(
+            `/api/recovery/channel-cases/${encodeURIComponent(caseId)}${path}`,
+            init,
+        );
+        const body = await response.json().catch(() => ({}));
+        if (response.status === 401) {
+            window.location.href = "/login";
+            throw new Error("Your session expired.");
+        }
+        if (!response.ok) throw new Error(body.error || `Request failed with status ${response.status}`);
+        return body;
+    }
+
+    async function loadYouTube() {
+        if (!caseId || destroyed) return;
+        try {
+            const wasRunning = youtubeRunning;
+            youtube = await caseRequest("/youtube-names");
+            if (youtubeTimer) clearTimeout(youtubeTimer);
+            if (youtube?.job && JOB_ACTIVE.has(String(youtube.job.status))) {
+                youtubeTimer = setTimeout(loadYouTube, 2500);
+            } else if (wasRunning) {
+                // The run just ended: show what it found.
+                if (youtube?.last_run?.status === "failed" && youtube.last_run.error) {
+                    notify(youtube.last_run.error, { tone: "warning" });
+                }
+                await load();
+            }
+        } catch {
+            // The strip keeps what it shows; pressing the button reports a real problem.
+        }
+    }
+
+    async function askYouTube() {
+        busy = true;
+        try {
+            await caseRequest("/youtube-names", {
+                method: "POST",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify({}),
+            });
+            await loadYouTube();
+        } catch (error) {
+            notify(error instanceof Error ? error.message : String(error), { tone: "error" });
+        } finally {
+            busy = false;
+        }
+    }
+
+    async function stopYouTube() {
+        if (!youtube?.job) return;
+        try {
+            await caseRequest(`/jobs/${encodeURIComponent(String(youtube.job.job_id))}/cancel`, { method: "POST" });
+            await loadYouTube();
+        } catch (error) {
+            notify(error instanceof Error ? error.message : String(error), { tone: "error" });
         }
     }
 
@@ -154,7 +226,20 @@
     $: if (lookup && `${caseId}|${String(refreshKey)}` !== seenKey) {
         seenKey = `${caseId}|${String(refreshKey)}`;
         void load();
+        void loadYouTube();
     }
+    $: youtubeRunning = Boolean(youtube?.job && JOB_ACTIVE.has(String(youtube.job.status)));
+    $: if (caseId && caseId !== youtubeFor) {
+        youtubeFor = caseId;
+        void loadYouTube();
+    }
+    $: youtubeAnswers = [
+        youtube?.answers?.found ? `${youtube.answers.found} found` : "",
+        youtube?.answers?.private ? `${youtube.answers.private} private` : "",
+        youtube?.answers?.gone ? `${youtube.answers.gone} removed` : "",
+        youtube?.answers?.restricted ? `${youtube.answers.restricted} need a sign-in` : "",
+        youtube?.answers?.error ? `${youtube.answers.error} not answered` : "",
+    ].filter(Boolean).join(", ");
     $: names = lookup?.channel_names ?? [];
     $: progress =
         lookup?.active && lookup.total > 0 ? `${lookup.current} of ${lookup.total}` : "";
@@ -163,6 +248,7 @@
     onDestroy(() => {
         destroyed = true;
         if (timer) clearTimeout(timer);
+        if (youtubeTimer) clearTimeout(youtubeTimer);
     });
 </script>
 
@@ -188,6 +274,14 @@
             {#if lookup && otherSources}
                 <span class="wayback__other">{otherSources}.</span>
             {/if}
+            {#if youtubeRunning && youtube?.job}
+                <span class="wayback__other">
+                    <i class="bi bi-arrow-repeat spin" aria-hidden="true"></i>
+                    Asking YouTube · {Number(youtube.job.current) || 0} of {Number(youtube.job.total) || 0}
+                </span>
+            {:else if youtubeAnswers}
+                <span class="wayback__other">YouTube: {youtubeAnswers}.</span>
+            {/if}
         </span>
         <span class="wayback__actions">
             {#if lookup?.active}
@@ -196,6 +290,14 @@
                 <button type="button" on:click={start} disabled={busy || disabled || !lookup}>
                     <i class="bi bi-search" aria-hidden="true"></i>
                     {lookup && lookup.status !== "never" ? "Look in Wayback again" : "Look in Wayback"}
+                </button>
+            {/if}
+            {#if youtubeRunning}
+                <button type="button" on:click={stopYouTube}>Stop asking YouTube</button>
+            {:else if caseId && youtube && youtube.to_ask > 0}
+                <button type="button" on:click={askYouTube} disabled={busy || disabled} title="Asks YouTube for the real title and date of videos that have no name yet">
+                    <i class="bi bi-youtube" aria-hidden="true"></i>
+                    Ask YouTube about {youtube.to_ask} {youtube.to_ask === 1 ? "video" : "videos"}
                 </button>
             {/if}
             {#if caseId && ready > 0}
@@ -226,9 +328,15 @@
 
     <HelpNote id="recovery.wayback">
         <p>
-            Names can come from three places: a saved listing of your library folders
-            (imported under Recovery, Rebuild channels, Saved names), the Wayback Machine, and
-            typing. When two sources name the same video, the more exact one is offered.
+            Names can come from four places: YouTube itself when it still has the video, a
+            saved listing of your library folders (imported under Recovery, Rebuild channels,
+            Saved names), the Wayback Machine, and typing. When two sources name the same
+            video, the more exact one is offered.
+        </p>
+        <p>
+            "Ask YouTube" sends only the video ID, one video at a time. A video that is
+            private or removed is remembered and not asked about again. If YouTube turns the
+            server away as a bot, the run stops and nothing is marked as gone.
         </p>
         <p>
             The Internet Archive keeps old copies of YouTube pages. A lookup reads a few copies

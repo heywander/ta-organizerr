@@ -3303,7 +3303,9 @@ def _settle_case_after_job(conn: sqlite3.Connection, case_id: str, job_id: str) 
     ).fetchone()
     payload = _decode_json(row["payload_json"], {}) if row is not None else {}
     status = "review"
-    if isinstance(payload, dict) and payload.get("scope") in {"linked", "handback"}:
+    if isinstance(payload, dict) and payload.get("scope") in {
+        "linked", "handback", "youtube_names"
+    }:
         resume = payload.get("resume_status")
         status = resume if isinstance(resume, str) and resume else "review"
     conn.execute(

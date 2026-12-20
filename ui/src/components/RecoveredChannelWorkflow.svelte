@@ -417,6 +417,9 @@
             // The send-back panel watches this one; here it only means "busy".
             activeJob = null;
             sendBackRunning = true;
+        } else if (activeJob && text(activeJob.kind) === "names") {
+            // A YouTube name lookup; the "Names found" strip watches it.
+            activeJob = null;
         }
         activeJobKind = inferJobKind(activeJob);
         if (refreshItems || items.length === 0) {

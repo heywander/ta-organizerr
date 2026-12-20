@@ -4,7 +4,14 @@ from __future__ import annotations
 from flask import Blueprint, abort, jsonify, request, send_file, session
 
 from ..auth import requires_auth
-from .. import channel_report, handback, recovered_channels, reference_repair, thumbnails
+from .. import (
+    channel_report,
+    handback,
+    recovered_channels,
+    reference_repair,
+    thumbnails,
+    youtube_names,
+)
 
 
 bp = Blueprint(
@@ -259,6 +266,22 @@ def api_recovered_channel_send_back(case_id: str):
 def api_recovered_channel_send_back_import(case_id: str):
     """Start TubeArchivist's own import of what is in its import folder."""
     return jsonify(handback.start_import(case_id, actor=_actor()))
+
+
+@bp.get("/<case_id>/youtube-names")
+@requires_auth
+def api_recovered_channel_youtube_names(case_id: str):
+    """What YouTube has been asked about this investigation's unnamed videos."""
+    return jsonify(youtube_names.status(case_id))
+
+
+@bp.post("/<case_id>/youtube-names")
+@requires_auth
+def api_recovered_channel_youtube_names_start(case_id: str):
+    data = request.get_json(silent=True)
+    again = isinstance(data, dict) and data.get("again") is True
+    job = youtube_names.start(case_id, actor=_actor(), background=True, again=again)
+    return jsonify({"job": job}), 202
 
 
 @bp.post("/<case_id>/close")

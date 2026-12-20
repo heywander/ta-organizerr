@@ -437,6 +437,14 @@ CREATE TABLE IF NOT EXISTS wayback_video_names (
     source_label TEXT,
     PRIMARY KEY (channel_id, video_id)
 );
+CREATE TABLE IF NOT EXISTS youtube_name_checks (
+    channel_id TEXT NOT NULL,
+    video_id TEXT NOT NULL,
+    state TEXT NOT NULL,
+    detail TEXT,
+    checked_at TIMESTAMP,
+    PRIMARY KEY (channel_id, video_id)
+);
 CREATE TABLE IF NOT EXISTS saved_name_sources (
     file_name TEXT PRIMARY KEY,
     label TEXT NOT NULL,

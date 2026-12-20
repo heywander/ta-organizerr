@@ -19,6 +19,7 @@ detail behind each feature see the [README reference](../README.md#operations).
   - [Rebuild a channel whose names were lost](#rebuild-a-channel-whose-names-were-lost)
   - [Take names from a backup of your library](#take-names-from-a-backup-of-your-library)
   - [Show each video's original picture](#show-each-videos-original-picture)
+  - [Ask YouTube for names it still has](#ask-youtube-for-names-it-still-has)
   - [Find lost names in the Wayback Machine](#find-lost-names-in-the-wayback-machine)
   - [Repair a damaged video](#repair-a-damaged-video)
   - [Salvage a damaged file](#salvage-a-damaged-file)
@@ -452,6 +453,23 @@ An investigation then shows the picture beside each video. That is often
 enough to recognise a video whose title is lost. When a video is sent back
 to TubeArchivist, its original picture goes with it; a video without a saved
 picture gets a frame taken from the video, as before.
+
+### Ask YouTube for names it still has
+
+A video TubeArchivist has forgotten may still be on YouTube, public or
+unlisted. In an investigation, the **Names found** strip then shows **Ask
+YouTube about N videos** for the videos that have no name yet, or only a
+name read from a folder.
+
+- It asks about one video at a time and sends only the video ID.
+- A video YouTube still has gets its real title and upload date as a
+  suggestion; **Use all N names** applies them.
+- The strip then says what YouTube answered, for example "1 found, 12
+  private, 49 removed". A private or removed video is remembered and not
+  asked about again. A private video has no title anyone but its owner can
+  read.
+- If YouTube turns the server away as a bot, the run stops and says so.
+  Nothing is marked as gone; try again later.
 
 ### Find lost names in the Wayback Machine
 
