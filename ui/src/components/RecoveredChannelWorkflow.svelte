@@ -2490,6 +2490,9 @@
                         <div class="media-list">
                             {#each likelyItems as item (item.id)}
                                 <article class:approved={item.decision === "approved"} class:held={item.decision === "held"} aria-labelledby={`recovered-item-${item.id}`}>
+                                    {#if item.thumbnail_url}
+                                        <img class="video-thumbnail" src={item.thumbnail_url} alt="Original picture of this video" loading="lazy" />
+                                    {/if}
                                     <div class="media-heading">
                                         <span class="condition-badge condition-badge--likely">{conditionLabel(item)}</span>
                                         <h5 id={`recovered-item-${item.id}`}>{item.filename || item.video_id}</h5>
@@ -2789,6 +2792,9 @@
                         <div class="media-list">
                             {#each reviewItems as item (item.id)}
                                 <article class:approved={item.decision === "approved"} class:held={item.decision === "held"} aria-labelledby={`recovered-item-${item.id}`}>
+                                    {#if item.thumbnail_url}
+                                        <img class="video-thumbnail" src={item.thumbnail_url} alt="Original picture of this video" loading="lazy" />
+                                    {/if}
                                     <div class="media-heading">
                                         <span class="condition-badge condition-badge--review">{conditionLabel(item)}</span>
                                         <h5 id={`recovered-item-${item.id}`}>{item.filename || item.video_id}</h5>
@@ -3145,6 +3151,9 @@
                                 class:published-link--repairable={canRepairPublishedLink(item)}
                                 class:published-link--blocked={!["healthy", "missing"].includes(item.link_status) || (item.link_status === "missing" && !item.repairable_link)}
                             >
+                                {#if item.thumbnail_url}
+                                    <img class="video-thumbnail" src={item.thumbnail_url} alt="Original picture of this video" loading="lazy" />
+                                {/if}
                                 <div class="published-link-heading">
                                     <div>
                                         <strong>{item.filename || item.video_id}</strong>
@@ -3362,6 +3371,7 @@
     .returned-summary > button { justify-self: start; }
     .published-health[hidden],
     .completion-batch-note[hidden] { display: none; }
+    .video-thumbnail { display: block; width: min(240px, 100%); height: auto; aspect-ratio: 16 / 9; object-fit: cover; border: 1px solid var(--rule-dim, var(--line-soft)); background: var(--page-deep); }
     .inspection-nothing { margin: 0; padding: 8px 9px; border: 1px solid var(--rule-dim, var(--line-soft)); color: var(--text-secondary, var(--text-soft)); font-size: 12px; }
     .legacy-attach { width: min(680px, calc(100% - 20px)); margin: 0 auto 10px; padding: 12px; background: var(--surface, #434b3c); border: 1px solid var(--rule-dim, var(--line-soft)); }
     .legacy-attach > summary { cursor: pointer; font-size: 12px; font-weight: 700; }

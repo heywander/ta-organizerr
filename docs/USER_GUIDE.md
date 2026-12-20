@@ -18,6 +18,7 @@ detail behind each feature see the [README reference](../README.md#operations).
   - [Files TubeArchivist does not know about](#files-tubearchivist-does-not-know-about)
   - [Rebuild a channel whose names were lost](#rebuild-a-channel-whose-names-were-lost)
   - [Take names from a backup of your library](#take-names-from-a-backup-of-your-library)
+  - [Show each video's original picture](#show-each-videos-original-picture)
   - [Find lost names in the Wayback Machine](#find-lost-names-in-the-wayback-machine)
   - [Repair a damaged video](#repair-a-damaged-video)
   - [Salvage a damaged file](#salvage-a-damaged-file)
@@ -438,6 +439,19 @@ accept a name. A name taken from a folder is a placeholder: a title from the
 Wayback Machine, which has the original punctuation, replaces it, and a
 title you typed is never replaced. Importing the same file again changes
 nothing.
+
+### Show each video's original picture
+
+TubeArchivist keeps every video's YouTube thumbnail as a file named by the
+video ID. If you have a backup of that folder (`videos/<letter>/<id>.jpg` in
+TubeArchivist's cache), copy it into the `thumbnails` folder of TubeSorter's
+data folder, keeping the same layout. A picture named `<id>.jpg` directly in
+`thumbnails` works too.
+
+An investigation then shows the picture beside each video. That is often
+enough to recognise a video whose title is lost. When a video is sent back
+to TubeArchivist, its original picture goes with it; a video without a saved
+picture gets a frame taken from the video, as before.
 
 ### Find lost names in the Wayback Machine
 

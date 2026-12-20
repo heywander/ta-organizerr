@@ -7,7 +7,7 @@ import os
 from pathlib import Path
 from unittest.mock import patch
 
-from ta_organizerr import db, handback, recovered_channels, symlinks, ta_api
+from ta_organizerr import db, handback, recovered_channels, symlinks, ta_api, thumbnails
 
 from tests.test_recovered_channels import SECOND_VIDEO_ID, SOURCE_CHANNEL_ID, VIDEO_ID
 from tests.test_recovered_consolidate import FOLDER, KNOWN_ID, LostChannelCase
@@ -24,7 +24,9 @@ class HandbackCase(LostChannelCase):
         self.thumbnails = True
         self.import_running = False
         self.import_starts = 0
+        self.thumbnails_dir = self.root / "data" / "thumbnails"
         for patcher in (
+            patch.object(thumbnails, "THUMBNAILS_DIR", self.thumbnails_dir),
             patch.object(handback, "IMPORT_DIR", self.import_dir),
             patch.object(ta_api, "get_video", side_effect=self.fake_get_video),
             patch.object(ta_api, "get_version", return_value=((0, 5, 12), "v0.5.12")),
@@ -195,6 +197,39 @@ class PreparingTests(HandbackCase):
         self.assertFalse((self.import_dir / f"{VIDEO_ID}.mp4").exists())
         self.assertFalse((self.import_dir / f"{VIDEO_ID}.jpg").exists())
         self.assertIn("already in the import folder", self.item(VIDEO_ID)["handback_error"])
+
+    def test_the_original_picture_goes_back_when_one_was_saved(self) -> None:
+        folder = self.thumbnails_dir / VIDEO_ID[0].lower()
+        folder.mkdir(parents=True)
+        (folder / f"{VIDEO_ID}.jpg").write_bytes(b"the original youtube picture")
+        self.assertTrue(self.item(VIDEO_ID)["thumbnail_url"].endswith(f"/thumbnails/{VIDEO_ID}"))
+        self.assertIsNone(self.item(SECOND_VIDEO_ID)["thumbnail_url"])
+
+        self.send()
+
+        self.assertEqual(
+            (self.import_dir / f"{VIDEO_ID}.jpg").read_bytes(), b"the original youtube picture"
+        )
+        # The other video has no saved picture, so it got a frame from the video.
+        self.assertEqual((self.import_dir / f"{SECOND_VIDEO_ID}.jpg").read_bytes(), b"jpeg")
+        self.assertEqual(
+            (folder / f"{VIDEO_ID}.jpg").read_bytes(), b"the original youtube picture"
+        )
+
+    def test_a_saved_picture_must_be_a_plain_file_for_an_exact_id(self) -> None:
+        self.thumbnails_dir.mkdir(parents=True)
+        outside = self.root / "secret.jpg"
+        outside.write_bytes(b"not a thumbnail")
+        (self.thumbnails_dir / f"{VIDEO_ID}.jpg").symlink_to(outside)
+        (self.thumbnails_dir / f"{SECOND_VIDEO_ID}.jpg").write_bytes(b"")
+
+        for bad in (VIDEO_ID, SECOND_VIDEO_ID, "../secret", "short", "", None, 7, "a/b/c/d/e/f"):
+            with self.subTest(video_id=bad):
+                self.assertIsNone(thumbnails.saved_thumbnail(bad))
+        (self.thumbnails_dir / f"{SECOND_VIDEO_ID}.jpg").write_bytes(b"flat layout")
+        self.assertEqual(
+            thumbnails.saved_thumbnail(SECOND_VIDEO_ID), self.thumbnails_dir / f"{SECOND_VIDEO_ID}.jpg"
+        )
 
     def test_works_without_a_thumbnail(self) -> None:
         self.thumbnails = False

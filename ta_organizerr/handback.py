@@ -38,7 +38,7 @@ from pathlib import Path
 from typing import Any
 
 from . import recovered_channels as cases
-from . import ta_api
+from . import ta_api, thumbnails
 from .config import IMPORT_DIR
 from .db import get_db
 from .logging_util import log
@@ -327,6 +327,22 @@ def _grab_thumbnail(source: Path) -> Path | None:
     return None
 
 
+def _thumbnail_for(video_id: str, source: Path) -> Path | None:
+    """The picture to send with a video: its original one if saved, else a frame."""
+    saved = thumbnails.saved_thumbnail(video_id)
+    if saved is not None:
+        fd, temp_name = tempfile.mkstemp(dir=IMPORT_DIR, prefix=".thumb-", suffix=".tmp")
+        temp = Path(temp_name)
+        try:
+            with os.fdopen(fd, "wb") as out, saved.open("rb") as picture:
+                shutil.copyfileobj(picture, out)
+            os.chmod(temp, 0o644)
+            return temp
+        except OSError:
+            temp.unlink(missing_ok=True)
+    return _grab_thumbnail(source)
+
+
 def _prepare_one(case: sqlite3.Row, row: sqlite3.Row, job_id: str) -> dict[str, Any] | None:
     """Stage one video. Returns the staged file names, or ``None`` when
     TubeArchivist already lists the video and nothing needs copying."""
@@ -350,7 +366,7 @@ def _prepare_one(case: sqlite3.Row, row: sqlite3.Row, job_id: str) -> dict[str, 
         temps.append(media)
         metadata = _write_metadata(case, row)
         temps.append(metadata)
-        thumbnail = _grab_thumbnail(source)
+        thumbnail = _thumbnail_for(video_id, source)
         if thumbnail is not None:
             temps.append(thumbnail)
         # The media file goes last, so the three appear as late and as close

@@ -23,7 +23,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
-from . import availability, channel_designation, channel_report
+from . import availability, channel_designation, channel_report, thumbnails
 from . import db as db_module
 from . import salvage
 from .config import HIDDEN_DIR, HOST_SOURCE_BASE, SOURCE_DIR, TARGET_DIR
@@ -664,6 +664,12 @@ def _item_row(row: sqlite3.Row) -> dict[str, Any]:
         "updated_at": row["updated_at"],
         "reference_repair_count": (
             row["reference_repair_count"] if "reference_repair_count" in row.keys() else 0
+        ),
+        # The video's original picture, when one was saved from a backup.
+        "thumbnail_url": (
+            f"/api/recovery/channel-cases/thumbnails/{row['video_id']}"
+            if thumbnails.saved_thumbnail(row["video_id"]) is not None
+            else None
         ),
         "preview_url": "/api/recovery/preview?filepath=" + _quote_path(row["source_path"]),
         "preview_audio_url": "/api/recovery/preview-audio?filepath=" + _quote_path(row["source_path"]),

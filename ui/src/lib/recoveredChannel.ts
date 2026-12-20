@@ -46,6 +46,8 @@ export type RecoveredChannelItem = {
     error?: string;
     sha256?: string;
     link_name?: string;
+    /** The video's original picture, when one was saved from a backup. */
+    thumbnail_url?: string;
     manual_title?: string;
     manual_published?: string;
     metadata_source_url?: string;
@@ -334,6 +336,7 @@ export function normalizeRecoveredChannelItem(
         error: text(raw.error || diagnosis.error) || undefined,
         sha256: text(raw.sha256 || diagnosis.input_sha256 || source.sha256) || undefined,
         link_name: text(raw.link_name) || undefined,
+        thumbnail_url: text(raw.thumbnail_url) || undefined,
         manual_title: text(raw.manual_title) || undefined,
         manual_published: text(raw.manual_published) || undefined,
         metadata_source_url: text(raw.metadata_source_url) || undefined,

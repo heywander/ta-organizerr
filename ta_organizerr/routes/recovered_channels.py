@@ -1,10 +1,10 @@
 """Authenticated recovered-channel investigation and organization API."""
 from __future__ import annotations
 
-from flask import Blueprint, jsonify, request, session
+from flask import Blueprint, abort, jsonify, request, send_file, session
 
 from ..auth import requires_auth
-from .. import channel_report, handback, recovered_channels, reference_repair
+from .. import channel_report, handback, recovered_channels, reference_repair, thumbnails
 
 
 bp = Blueprint(
@@ -76,6 +76,18 @@ def api_recovered_source_channel_report(channel_id: str):
         return jsonify(channel_report.build(channel_id))
     except channel_report.ChannelReportError as exc:
         return jsonify({"error": str(exc)}), exc.status
+
+
+@bp.get("/thumbnails/<video_id>")
+@requires_auth
+def api_recovered_video_thumbnail(video_id: str):
+    """The original picture saved for one video ID, if there is one."""
+    picture = thumbnails.saved_thumbnail(video_id)
+    if picture is None:
+        abort(404)
+    response = send_file(picture, mimetype="image/jpeg", conditional=True)
+    response.headers["Cache-Control"] = "private, max-age=86400"
+    return response
 
 
 @bp.get("/jobs")

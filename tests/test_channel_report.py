@@ -323,6 +323,23 @@ class ChannelReportRouteTests(ChannelReportTestCase):
         self.assertEqual(response.get_json()["channel_id"], CHANNEL_ID)
         self.assertEqual(response.get_json()["source"]["free"], 1)
 
+    def test_serves_a_saved_thumbnail_and_nothing_else(self) -> None:
+        from ta_organizerr import thumbnails
+
+        folder = self.data_dir / "thumbnails" / KNOWN_ID[0].lower()
+        folder.mkdir(parents=True)
+        (folder / f"{KNOWN_ID}.jpg").write_bytes(b"picture")
+        base = "/api/recovery/channel-cases/thumbnails/"
+        with patch.object(thumbnails, "THUMBNAILS_DIR", self.data_dir / "thumbnails"):
+            self.assertEqual(self.client.get(base + KNOWN_ID).status_code, 401)
+            with self.client.session_transaction() as session:
+                session["logged_in"] = True
+            found = self.client.get(base + KNOWN_ID)
+            self.assertEqual((found.status_code, found.data, found.mimetype), (200, b"picture", "image/jpeg"))
+            found.close()
+            self.assertEqual(self.client.get(base + LOST_IDS[0]).status_code, 404)
+            self.assertEqual(self.client.get(base + "not-an-id").status_code, 404)
+
     def test_rejects_a_bad_channel_id(self) -> None:
         with self.client.session_transaction() as session:
             session["logged_in"] = True
