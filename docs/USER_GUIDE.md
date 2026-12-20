@@ -17,6 +17,7 @@ detail behind each feature see the [README reference](../README.md#operations).
 - [Recovery](#recovery)
   - [Files TubeArchivist does not know about](#files-tubearchivist-does-not-know-about)
   - [Rebuild a channel whose names were lost](#rebuild-a-channel-whose-names-were-lost)
+  - [Take names from a backup of your library](#take-names-from-a-backup-of-your-library)
   - [Find lost names in the Wayback Machine](#find-lost-names-in-the-wayback-machine)
   - [Repair a damaged video](#repair-a-damaged-video)
   - [Salvage a damaged file](#salvage-a-damaged-file)
@@ -258,7 +259,7 @@ named by video ID.
    **Name and rebuild channel**.
 2. **Step 1, Channel.** Type the channel's name. The links **Open YouTube
    channel** and **Find channel in Wayback** help you find it, and
-   [Names from Wayback](#find-lost-names-in-the-wayback-machine) can offer
+   [Names found](#find-lost-names-in-the-wayback-machine) can offer
    the names the channel used over the years. Press **Continue to
    inspection**.
 3. **Step 2, Inspect.** Press **Inspect unaccounted videos**. Every file is
@@ -310,7 +311,7 @@ What happens next depends on whether the folder covered every video:
   publish, so the investigation opens on the list of its videos.
 
 **Better names later.** A title taken from a folder name is a placeholder.
-If [Names from Wayback](#find-lost-names-in-the-wayback-machine) finds the
+If [the Wayback Machine](#find-lost-names-in-the-wayback-machine) finds the
 real title, **Use all N names** replaces the placeholder; a title you typed
 yourself is kept. Whenever a video's title or date changes, its link in
 the library is renamed to match: the link becomes
@@ -403,13 +404,48 @@ A named video's link is called `2025-06-17 - Title [videoID].mp4`; an unnamed
 one keeps the bare `videoID.mp4`. You can name videos, and rename the channel,
 before or after publishing. The original downloads stay where they are.
 
+### Take names from a backup of your library
+
+A backup of the library folders still says which video had which date and
+title, long after TubeArchivist has forgotten the video. TubeSorter does not
+open the backup. It reads the backup's **listing**: a text file with one line
+per entry, as `tar -tv` prints it.
+
+1. Make the listing on the server and put it in the `name-lists` folder of
+   TubeSorter's data folder. The file name must end in `.txt`:
+
+   ```bash
+   tar -tvzf library-backup.tar.gz > /path/to/data/name-lists/library-backup.txt
+   ```
+
+   For an archive that is not compressed, `tar --seek -tvf` lists it without
+   reading the videos inside.
+2. Open **Recovery → Rebuild channels**. **Saved names** at the bottom lists
+   the file; press **Import**. It says how many names it took and what it
+   skipped.
+3. The channel list now shows "N names on file" beside each channel. Open
+   one: Step 1 offers the channel's name from the backup, and the **Names
+   found** strip offers **Use all N names**.
+
+Lines it understands: a link such as
+`Channel/2025-03-12 - Title/video.mp4 -> …/UC…/videoID.mp4`, in the current
+spaced style or the older underscored one, and a real file named
+`Channel/2023-10-30 Title/Title [videoID].mp4`. A name is tied to the exact
+video ID, so it can only land on that video.
+
+Only text is read. No video is copied and nothing is renamed until you
+accept a name. A name taken from a folder is a placeholder: a title from the
+Wayback Machine, which has the original punctuation, replaces it, and a
+title you typed is never replaced. Importing the same file again changes
+nothing.
+
 ### Find lost names in the Wayback Machine
 
-Inside a channel investigation there is a **Names from Wayback** strip under
+Inside a channel investigation there is a **Names found** strip under
 the step numbers. The Internet Archive keeps old copies of YouTube pages, and
 those copies still list video titles next to their IDs.
 
-1. Press **Look up names**. The lookup runs in the background and takes a few
+1. Press **Look in Wayback**. The lookup runs in the background and takes a few
    minutes, because Wayback is slow. You can leave the page.
 2. On step 1, the names the channel had over the years appear as buttons.
    Click one to use it as the channel name.

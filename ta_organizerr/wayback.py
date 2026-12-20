@@ -505,6 +505,22 @@ def _better(new_precision: str | None, old_precision: str | None) -> bool:
     return rank(new_precision) < rank(old_precision)
 
 
+def source_rank(kind: object) -> int:
+    """How far a name's source is trusted; a higher rank is never overwritten by a lower one.
+
+    YouTube itself and TubeArchivist's own records hold the real title. An
+    archived page is the real title as it was captured. A name read back from
+    a library folder lost whatever a folder name cannot hold, and the old
+    underscored folders lost their punctuation as well.
+    """
+    return {
+        "youtube": 40,
+        "tubearchivist": 30,
+        "snapshot": 10,
+        "snapshot_lossy": 5,
+    }.get(str(kind), 20)
+
+
 def _store_video(
     conn: sqlite3.Connection,
     channel_id: str,
@@ -522,6 +538,19 @@ def _store_video(
         (channel_id, video_id),
     ).fetchone()
     source = viewer_url(timestamp, original)
+    if row is not None and source_rank(row["kind"]) > source_rank(kind):
+        return  # a better source already named this video
+    if row is not None and source_rank(row["kind"]) < source_rank(kind) and title is not None:
+        # An archived page replaces a name read from a folder outright.
+        conn.execute(
+            "UPDATE wayback_video_names SET title = ?, title_capture = ?, title_source_url = ?, "
+            "kind = ?, source_label = NULL WHERE channel_id = ? AND video_id = ?",
+            (title, timestamp, source, kind, channel_id, video_id),
+        )
+        row = conn.execute(
+            "SELECT * FROM wayback_video_names WHERE channel_id = ? AND video_id = ?",
+            (channel_id, video_id),
+        ).fetchone()
     if row is None:
         if title is None:
             return
@@ -894,6 +923,9 @@ def _video_payload(row: sqlite3.Row) -> dict[str, Any]:
         "published_precision": row["published_precision"],
         "source_url": row["title_source_url"],
         "kind": row["kind"],
+        # Where a name that is not from the Wayback Machine came from, as the
+        # person named it: the file a folder listing was imported from.
+        "source_label": row["source_label"] if "source_label" in row.keys() else None,
     }
 
 
@@ -987,8 +1019,8 @@ def apply_suggestions(
         channel_id = case["source_channel_id"]
         rows = conn.execute(
             """
-            SELECT i.item_id, i.video_id, i.manual_published, w.title, w.published,
-                   w.published_precision, w.title_source_url
+            SELECT i.item_id, i.video_id, i.manual_published, i.metadata_notes,
+                   w.title, w.published, w.published_precision, w.title_source_url, w.kind
             FROM recovered_channel_items AS i
             JOIN wayback_video_names AS w
               ON w.channel_id = ? AND w.video_id = i.video_id
@@ -1008,6 +1040,12 @@ def apply_suggestions(
             "manual_title": row["title"],
             "metadata_source_url": row["title_source_url"],
         }
+        if str(row["kind"] or "").startswith("snapshot"):
+            # Still only what a folder name could hold: a better source may
+            # replace it later, exactly like a name taken while consolidating.
+            change["metadata_notes"] = _FOLDER_NAME_NOTE
+        elif row["metadata_notes"] == _FOLDER_NAME_NOTE:
+            change["metadata_notes"] = None
         if not row["manual_published"] and row["published_precision"] in {"exact", "day"}:
             change["manual_published"] = row["published"]
         try:

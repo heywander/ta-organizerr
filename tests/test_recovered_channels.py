@@ -341,6 +341,8 @@ class RecoveredChannelInventoryTests(RecoveredChannelTestCase):
             "target_channel_name": "A lost channel",
             "target_component": "A lost channel [Recovered]",
             "tracked_videos": 1,
+            "names_on_file": 0,
+            "known_name": "A lost channel",
         }])
 
     def test_source_channel_picker_reports_an_unavailable_download_mount(self) -> None:

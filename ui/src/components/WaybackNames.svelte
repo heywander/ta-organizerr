@@ -23,6 +23,7 @@
         published_precision: string | null;
         source_url: string | null;
         kind: string | null;
+        source_label?: string | null;
     };
     type Lookup = {
         status: string;
@@ -107,7 +108,7 @@
         if (!caseId || applying || ready === 0) return;
         if (
             !confirm(
-                `Use the Wayback name for ${ready} ${ready === 1 ? "video" : "videos"}?\n\n` +
+                `Use the name found for ${ready} ${ready === 1 ? "video" : "videos"}?\n\n` +
                     "Videos without a name are filled in, and names that were only read from " +
                     "an old library folder are replaced. A name you typed is kept. Links that " +
                     "are already published are renamed to match. Original downloads are not changed, and " +
@@ -138,6 +139,15 @@
     }
 
     $: found = lookup ? Object.keys(lookup.videos || {}).length : 0;
+    // Names that did not come from the Wayback Machine: a saved folder listing
+    // or TubeArchivist's own backup, and YouTube itself.
+    $: kinds = Object.values(lookup?.videos || {}).map((entry) => String(entry.kind || ""));
+    $: savedCount = kinds.filter((kind) => kind.startsWith("snapshot") || kind === "tubearchivist").length;
+    $: youtubeCount = kinds.filter((kind) => kind === "youtube").length;
+    $: otherSources = [
+        savedCount ? `${savedCount} from your saved lists` : "",
+        youtubeCount ? `${youtubeCount} from YouTube` : "",
+    ].filter(Boolean).join(", ");
     $: ready = caseId ? (lookup?.ready_for_case ?? 0) : 0;
     // A name saved on one video, or a new investigation, changes the count.
     let seenKey = "";
@@ -156,11 +166,11 @@
     });
 </script>
 
-<section class="wayback" aria-label="Names from Wayback">
+<section class="wayback" aria-label="Names found">
     <div class="wayback__row">
         <span class="wayback__title">
             <i class="bi bi-clock-history" aria-hidden="true"></i>
-            Names from Wayback
+            Names found
         </span>
         <span class="wayback__status" aria-live="polite">
             {#if !lookup}
@@ -169,11 +179,14 @@
                 <i class="bi bi-arrow-repeat spin" aria-hidden="true"></i>
                 {lookup.message || "Looking"}{progress ? ` · ${progress}` : ""}
             {:else if lookup.status === "never"}
-                Not looked up yet.
+                Wayback not looked up yet.
             {:else if lookup.status === "failed"}
                 <span class="wayback__error">{lookup.error || "The lookup failed."}</span>
             {:else}
                 {lookup.message || `${found} video names found.`}
+            {/if}
+            {#if lookup && otherSources}
+                <span class="wayback__other">{otherSources}.</span>
             {/if}
         </span>
         <span class="wayback__actions">
@@ -182,7 +195,7 @@
             {:else}
                 <button type="button" on:click={start} disabled={busy || disabled || !lookup}>
                     <i class="bi bi-search" aria-hidden="true"></i>
-                    {lookup && lookup.status !== "never" ? "Look again" : "Look up names"}
+                    {lookup && lookup.status !== "never" ? "Look in Wayback again" : "Look in Wayback"}
                 </button>
             {/if}
             {#if caseId && ready > 0}
@@ -213,6 +226,11 @@
 
     <HelpNote id="recovery.wayback">
         <p>
+            Names can come from three places: a saved listing of your library folders
+            (imported under Recovery, Rebuild channels, Saved names), the Wayback Machine, and
+            typing. When two sources name the same video, the more exact one is offered.
+        </p>
+        <p>
             The Internet Archive keeps old copies of YouTube pages. A lookup reads a few copies
             of this channel's page for video titles, then looks for an archived page of each
             video that still has no name. It runs in the background and can take several
@@ -237,6 +255,7 @@
     .wayback__row { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 12px; }
     .wayback__title { display: inline-flex; align-items: center; gap: 6px; color: var(--text); font-weight: 700; }
     .wayback__title i { color: var(--accent); }
+    .wayback__other { margin-left: 6px; color: var(--text); }
     .wayback__status { min-width: 0; flex: 1 1 220px; color: var(--muted, var(--text-muted)); overflow-wrap: anywhere; }
     .wayback__error { color: var(--danger-text, #f0d4ce); }
     .wayback__actions { display: flex; flex-wrap: wrap; gap: 6px; }

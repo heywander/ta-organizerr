@@ -193,6 +193,7 @@ def create_app(initialize_db: bool = True) -> Flask:
     from .routes.recovery import bp as recovery_bp
     from .routes.recovered_channels import bp as recovered_channels_bp
     from .routes.wayback import bp as wayback_bp
+    from .routes.saved_names import bp as saved_names_bp
     from .routes.reconciliation import bp as reconciliation_bp
     from .routes.salvage import bp as salvage_bp
     from .routes.source_health import bp as source_health_bp
@@ -207,6 +208,7 @@ def create_app(initialize_db: bool = True) -> Flask:
     app.register_blueprint(recovery_bp)
     app.register_blueprint(recovered_channels_bp)
     app.register_blueprint(wayback_bp)
+    app.register_blueprint(saved_names_bp)
     app.register_blueprint(reconciliation_bp)
     app.register_blueprint(salvage_bp)
     app.register_blueprint(source_health_bp)

@@ -108,6 +108,15 @@
     }
 
     // Offered only while the video has no name of its own.
+    /** Where a suggested name comes from, in the person's own terms. */
+    function sourceName(entry: Record<string, any>): string {
+        const kind = String(entry.kind || "");
+        if (kind === "youtube") return "YouTube";
+        if (kind === "tubearchivist") return entry.source_label || "TubeArchivist backup";
+        if (kind.startsWith("snapshot")) return entry.source_label || "Saved list";
+        return "Wayback";
+    }
+
     // A name read back from an old folder lost its punctuation there, so an
     // archived page's title is offered in its place; a typed name is kept.
     $: replacesFolderName = Boolean(item.name_from_folder && stored(item.manual_title));
@@ -139,7 +148,7 @@
 {#if offered}
     <div class="video-suggestion">
         <span class="video-suggestion__label">
-            <i class="bi bi-clock-history" aria-hidden="true"></i> {replacesFolderName ? "Wayback, replaces the folder name" : "Wayback"}
+            <i class="bi bi-clock-history" aria-hidden="true"></i> {sourceName(offered)}{replacesFolderName ? ", replaces the folder name" : ""}
         </span>
         <span class="video-suggestion__title" title={offered.title}>{offered.title}</span>
         <span class="video-suggestion__date">

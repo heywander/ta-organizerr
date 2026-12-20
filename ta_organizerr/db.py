@@ -434,7 +434,15 @@ CREATE TABLE IF NOT EXISTS wayback_video_names (
     title_source_url TEXT,
     date_source_url TEXT,
     kind TEXT,
+    source_label TEXT,
     PRIMARY KEY (channel_id, video_id)
+);
+CREATE TABLE IF NOT EXISTS saved_name_sources (
+    file_name TEXT PRIMARY KEY,
+    label TEXT NOT NULL,
+    imported_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+    imported_by TEXT,
+    result_json TEXT NOT NULL
 );
 CREATE TABLE IF NOT EXISTS wayback_pages_read (
     channel_id TEXT NOT NULL,
@@ -478,6 +486,7 @@ _MIGRATIONS = [
     "ALTER TABLE recovered_channel_items ADD COLUMN handback_at TIMESTAMP",
     "ALTER TABLE recovered_channel_items ADD COLUMN handback_files TEXT",
     "ALTER TABLE recovered_channel_items ADD COLUMN handback_error TEXT",
+    "ALTER TABLE wayback_video_names ADD COLUMN source_label TEXT",
 ]
 
 

@@ -435,6 +435,27 @@ def list_source_channels() -> list[dict[str, Any]]:
                 "WHERE channel_id IS NOT NULL GROUP BY channel_id"
             )
         }
+        # Suggested names waiting for this channel's videos, from any source
+        # (a saved folder listing, the Wayback Machine, YouTube).
+        named = {
+            row["channel_id"]: row["total"]
+            for row in conn.execute(
+                "SELECT channel_id, COUNT(*) AS total FROM wayback_video_names GROUP BY channel_id"
+            )
+        }
+        known_names = {
+            row["channel_id"]: row["name"]
+            for row in conn.execute(
+                "SELECT channel_id, name FROM wayback_channel_names ORDER BY last_seen"
+            )
+        }
+        display_names = {
+            row["channel_id"]: row["display_name"]
+            for row in conn.execute(
+                "SELECT channel_id, display_name FROM channel_identities "
+                "WHERE display_name IS NOT NULL"
+            )
+        }
     return [
         {
             "source_channel_id": channel_id,
@@ -446,6 +467,9 @@ def list_source_channels() -> list[dict[str, Any]]:
                 cases[channel_id]["target_component"] if channel_id in cases else None
             ),
             "tracked_videos": tracked.get(channel_id, 0),
+            "names_on_file": named.get(channel_id, 0),
+            # What to call the folder in the picker before it has been named.
+            "known_name": display_names.get(channel_id) or known_names.get(channel_id),
         }
         for channel_id in channel_ids
     ]

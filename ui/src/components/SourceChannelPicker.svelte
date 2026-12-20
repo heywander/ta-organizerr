@@ -1,5 +1,6 @@
 <script lang="ts">
     import { createEventDispatcher, onMount, onDestroy } from "svelte";
+    import SavedNamesPanel from "./SavedNamesPanel.svelte";
 
     type SourceChannel = {
         source_channel_id: string;
@@ -7,6 +8,10 @@
         target_channel_name: string | null;
         target_component: string | null;
         tracked_videos: number;
+        /** Suggested video names waiting for this channel, from any source. */
+        names_on_file?: number;
+        /** A name for the folder before it has an investigation. */
+        known_name?: string | null;
     };
 
     const dispatch = createEventDispatcher<{ select: { channelId: string } }>();
@@ -18,7 +23,7 @@
     let controller: AbortController | null = null;
 
     $: filteredChannels = channels.filter((channel) =>
-        `${channel.source_channel_id} ${channel.target_channel_name || ""}`
+        `${channel.source_channel_id} ${channel.target_channel_name || ""} ${channel.known_name || ""}`
             .toLowerCase().includes(search.trim().toLowerCase()),
     );
     $: selectedChannel = filteredChannels.find(
@@ -75,7 +80,7 @@
         <option value="">Choose a channel folder</option>
         {#each filteredChannels as channel (channel.source_channel_id)}
             <option value={channel.source_channel_id}>
-                {channel.source_channel_id}{channel.target_component ? ` · ${channel.target_component}` : ""}
+                {channel.source_channel_id}{channel.target_component ? ` · ${channel.target_component}` : channel.known_name ? ` · ${channel.known_name}` : ""}{channel.names_on_file ? ` · ${channel.names_on_file} names on file` : ""}
             </option>
         {/each}
     </select>
@@ -94,8 +99,11 @@
             {:else}
                 <p>Next, enter the channel name or look it up on YouTube or Wayback. Inspect the files and review the link plan before publishing.</p>
             {/if}
+            {#if selectedChannel.names_on_file}
+                <p>{selectedChannel.names_on_file} video {selectedChannel.names_on_file === 1 ? "name is" : "names are"} on file for this channel. The investigation offers them; nothing is renamed until you accept them.</p>
+            {/if}
             {#if selectedChannel.tracked_videos > 0}
-                <p>{selectedChannel.tracked_videos} videos already have library records. Recovery discovers files without an existing library owner.</p>
+                <p>{selectedChannel.tracked_videos} {selectedChannel.tracked_videos === 1 ? "video already has a library record" : "videos already have library records"}. Recovery discovers files without an existing library owner.</p>
             {/if}
         </div>
     {/if}
@@ -103,6 +111,8 @@
     <button class="rebuild-action" type="button" disabled={loading || !selectedChannel} on:click={() => selectedChannel && dispatch("select", { channelId: selectedChannel.source_channel_id })}>
         {selectedChannel?.case_id ? "Resume channel recovery" : "Name and rebuild channel"}
     </button>
+
+    <SavedNamesPanel on:imported={loadChannels} />
 </section>
 
 <style>
